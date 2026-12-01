@@ -61,40 +61,52 @@ class TestModule(unittest.TestCase):
             self.assertEqual(consumer.proxies, proxies)
 
     def test_track(self):
-        analytics.track('userId', 'python module event')
+        self.client.track.return_value = (True, {'type': 'track'})
+        result = analytics.track('userId', 'python module event')
         analytics.flush()
+        self.assertEqual(result, (True, {'type': 'track'}))
         self.client.track.assert_called_once_with(
             'userId', 'python module event')
         self.client.flush.assert_called_once_with()
 
     def test_identify(self):
-        analytics.identify('userId', {'email': 'user@email.com'})
+        self.client.identify.return_value = (True, {'type': 'identify'})
+        result = analytics.identify('userId', {'email': 'user@email.com'})
         analytics.flush()
+        self.assertEqual(result, (True, {'type': 'identify'}))
         self.client.identify.assert_called_once_with(
             'userId', {'email': 'user@email.com'})
         self.client.flush.assert_called_once_with()
 
     def test_group(self):
-        analytics.group('userId', 'groupId')
+        self.client.group.return_value = (True, {'type': 'group'})
+        result = analytics.group('userId', 'groupId')
         analytics.flush()
+        self.assertEqual(result, (True, {'type': 'group'}))
         self.client.group.assert_called_once_with('userId', 'groupId')
         self.client.flush.assert_called_once_with()
 
     def test_alias(self):
-        analytics.alias('previousId', 'userId')
+        self.client.alias.return_value = (True, {'type': 'alias'})
+        result = analytics.alias('previousId', 'userId')
         analytics.flush()
+        self.assertEqual(result, (True, {'type': 'alias'}))
         self.client.alias.assert_called_once_with('previousId', 'userId')
         self.client.flush.assert_called_once_with()
 
     def test_page(self):
-        analytics.page('userId')
+        self.client.page.return_value = (True, {'type': 'page'})
+        result = analytics.page('userId')
         analytics.flush()
+        self.assertEqual(result, (True, {'type': 'page'}))
         self.client.page.assert_called_once_with('userId')
         self.client.flush.assert_called_once_with()
 
     def test_screen(self):
-        analytics.screen('userId')
+        self.client.screen.return_value = (True, {'type': 'screen'})
+        result = analytics.screen('userId')
         analytics.flush()
+        self.assertEqual(result, (True, {'type': 'screen'}))
         self.client.screen.assert_called_once_with('userId')
         self.client.flush.assert_called_once_with()
 
