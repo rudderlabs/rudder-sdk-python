@@ -20,7 +20,7 @@ idna==3.20
     # via
     #   -r requirements.in
     #   requests
-iniconfig==2.0.0
+iniconfig==2.3.1
     # via pytest
 mccabe==0.7.0
     # via flake8
@@ -31,13 +31,15 @@ packaging==24.1
     #   -r requirements.in
     #   deprecation
     #   pytest
-pluggy==1.5.0
+pluggy==1.7.0
     # via pytest
 pycodestyle==2.15.0
     # via flake8
 pyflakes==4.0.3
     # via flake8
-pytest==8.3.5
+pygments==2.21.0
+    # via pytest
+pytest==9.0.3
     # via -r requirements.in
 python-dateutil==2.9.0
     # via -r requirements.in
