@@ -5,7 +5,6 @@ import logging
 import json
 import base64
 import re
-from dateutil.tz import tzutc
 from requests.auth import HTTPBasicAuth
 from requests import RequestException, sessions
 
@@ -20,7 +19,7 @@ def post(write_key, host=None, gzip=True, timeout=15, proxies=None, **kwargs):
     """Post the `kwargs` to the API"""
     log = logging.getLogger('rudderstack')
     body = kwargs
-    body["sentAt"] = datetime.now(timezone.utc).replace(tzinfo=tzutc()).isoformat()
+    body["sentAt"] = datetime.now(timezone.utc).isoformat()
     url = remove_trailing_slash(host or DEFAULT_HOST) + '/v1/batch'
     auth = HTTPBasicAuth(write_key, '')
     data = json.dumps(body, cls=DatetimeSerializer)

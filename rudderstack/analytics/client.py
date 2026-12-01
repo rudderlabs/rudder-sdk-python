@@ -6,8 +6,6 @@ import atexit
 import copy
 import json
 
-from dateutil.tz import tzutc
-
 from rudderstack.analytics.utils import guess_timezone, clean
 from rudderstack.analytics.consumer import Consumer, MAX_MSG_SIZE
 from rudderstack.analytics.request import DEFAULT_HOST, post, DatetimeSerializer
@@ -302,7 +300,7 @@ class Client(object):
         """Push a new `msg` onto the queue, return `(success, msg)`"""
         timestamp = msg['timestamp']
         if timestamp is None:
-            timestamp = datetime.now(timezone.utc).replace(tzinfo=tzutc())
+            timestamp = datetime.now(timezone.utc)
         message_id = msg.get('messageId')
         if message_id is None:
             message_id = uuid4()
