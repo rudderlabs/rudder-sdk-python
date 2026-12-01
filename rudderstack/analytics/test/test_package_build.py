@@ -72,5 +72,5 @@ print(json.dumps({
     for dropped in ('3.8', '3.9', '3.10'):
         assert f'Programming Language :: Python :: {dropped}' not in metadata['classifiers']
     joined_reqs = ' '.join(metadata['install_requires'])
-    for removed_dep in ('python-dotenv', 'deprecation', 'python-dateutil'):
+    for removed_dep in ('python-dotenv', 'deprecation', 'python-dateutil', 'backoff'):
         assert removed_dep not in joined_reqs
