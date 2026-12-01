@@ -1,14 +1,12 @@
 import logging
+import os
 import rudderstack.analytics as analytics
-from rudderstack.analytics.get_env import TEST_DATA_PLANE_URL
-from rudderstack.analytics.get_env import TEST_WRITE_KEY
 
 logging.basicConfig()
-logging.getLogger('rudder').setLevel('DEBUG')
+logging.getLogger('rudderstack').setLevel('DEBUG')
 
-analytics.write_key = TEST_WRITE_KEY
-analytics.host = "some_random_url" # Do not use this
-analytics.dataPlaneUrl = TEST_DATA_PLANE_URL
+analytics.write_key = os.getenv('TEST_WRITE_KEY')
+analytics.dataPlaneUrl = os.getenv('TEST_DATA_PLANE_URL', analytics.dataPlaneUrl)
 analytics.debug = True
 properties = {
   "library": {

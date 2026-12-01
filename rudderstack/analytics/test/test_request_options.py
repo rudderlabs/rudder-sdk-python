@@ -50,6 +50,8 @@ class TestRequestOptions(unittest.TestCase):
 
     def test_default_and_custom_timeouts(self):
         post('test-key', batch=[])
+        self.assertEqual(self.session_post.call_args.args[0],
+                         'https://hosted.rudderlabs.com/v1/batch')
         self.assertEqual(self.session_post.call_args.kwargs['timeout'], 15)
         post('test-key', timeout=7.5, batch=[])
         self.assertEqual(self.session_post.call_args.kwargs['timeout'], 7.5)

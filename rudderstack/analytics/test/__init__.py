@@ -43,11 +43,11 @@ class TestInit(unittest.TestCase):
         analytics.flush()
         self.assertFalse(analytics.default_client.gzip)
 
-    def test_host(self):
+    def test_dataPlaneUrl(self):
         self.assertIsNone(analytics.default_client)
-        analytics.host = 'https://test-host/v1/batch'
+        analytics.dataPlaneUrl = 'https://test-host'
         analytics.flush()
-        self.assertEqual(analytics.default_client.host, 'https://test-host/v1/batch')
+        self.assertEqual(analytics.default_client.host, 'https://test-host')
 
     def test_max_queue_size(self):
         self.assertIsNone(analytics.default_client)

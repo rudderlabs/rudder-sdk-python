@@ -12,6 +12,7 @@ from requests import RequestException, sessions
 from rudderstack.analytics.version import VERSION
 from rudderstack.analytics.utils import remove_trailing_slash
 
+DEFAULT_HOST = 'https://hosted.rudderlabs.com'
 _session = sessions.Session()
 
 
@@ -20,7 +21,7 @@ def post(write_key, host=None, gzip=True, timeout=15, proxies=None, **kwargs):
     log = logging.getLogger('rudderstack')
     body = kwargs
     body["sentAt"] = datetime.now(timezone.utc).replace(tzinfo=tzutc()).isoformat()
-    url = remove_trailing_slash(host or 'https://api.rudderstack.com') + '/v1/batch'
+    url = remove_trailing_slash(host or DEFAULT_HOST) + '/v1/batch'
     auth = HTTPBasicAuth(write_key, '')
     data = json.dumps(body, cls=DatetimeSerializer)
     log.debug('making request: %s', data)

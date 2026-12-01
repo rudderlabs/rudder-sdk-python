@@ -1,9 +1,16 @@
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import rudderstack.analytics as analytics
+from rudderstack.analytics.request import DEFAULT_HOST
 
 
+REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 TEST_WRITE_KEY = 'test-write-key'
 
 
@@ -25,19 +32,78 @@ class TestModule(unittest.TestCase):
                 mock.patch.object(analytics, 'write_key', None):
             self.assertRaises(AssertionError, analytics.track)
 
-    def test_no_host_is_forwarded_to_client(self):
+    def test_default_data_plane_url_is_forwarded_to_client(self):
         created_client = mock.Mock()
         with mock.patch.object(analytics, 'default_client', None), \
                 mock.patch.object(analytics, 'write_key', TEST_WRITE_KEY), \
-                mock.patch.object(analytics, 'host', None), \
                 mock.patch.object(analytics, 'dataPlaneUrl', None), \
                 mock.patch.object(analytics, 'Client',
                                   return_value=created_client) as client_class:
             analytics.track('userId', 'python module event')
 
-        self.assertIsNone(client_class.call_args.kwargs['host'])
+        self.assertEqual(client_class.call_args.kwargs['host'], DEFAULT_HOST)
         created_client.track.assert_called_once_with(
             'userId', 'python module event')
+
+    def test_custom_data_plane_url_is_forwarded_to_client(self):
+        created_client = mock.Mock()
+        with mock.patch.object(analytics, 'default_client', None), \
+                mock.patch.object(analytics, 'write_key', TEST_WRITE_KEY), \
+                mock.patch.object(analytics, 'dataPlaneUrl',
+                                  'https://custom.dataplane.example'), \
+                mock.patch.object(analytics, 'Client',
+                                  return_value=created_client) as client_class:
+            analytics.track('userId', 'python module event')
+
+        self.assertEqual(
+            client_class.call_args.kwargs['host'],
+            'https://custom.dataplane.example',
+        )
+
+    def test_removed_host_setting_raises_attribute_error(self):
+        self.assertFalse(hasattr(analytics, 'host'))
+        with self.assertRaisesRegex(AttributeError, 'dataPlaneUrl'):
+            _ = analytics.host
+        with self.assertRaisesRegex(AttributeError, 'dataPlaneUrl'):
+            analytics.host = 'https://legacy.dataplane.example'
+
+    def test_import_does_not_load_dotenv_or_read_test_env(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dotenv_path = Path(tmpdir) / '.env'
+            dotenv_path.write_text(
+                'RUDDER_DOTENV_SENTINEL=loaded\n'
+                'TEST_DATA_PLANE_URL=https://dotenv.example\n',
+                encoding='utf-8',
+            )
+            env = dict(os.environ)
+            env.pop('RUDDER_DOTENV_SENTINEL', None)
+            env['TEST_DATA_PLANE_URL'] = 'https://env-override.example'
+            env['PYTHONPATH'] = str(REPOSITORY_ROOT)
+            script = (
+                'import json, os\n'
+                'import rudderstack.analytics as analytics\n'
+                'from rudderstack.analytics.client import Client\n'
+                'client = Client("test-key", send=False)\n'
+                'print(json.dumps({\n'
+                '    "sentinel": os.environ.get("RUDDER_DOTENV_SENTINEL"),\n'
+                '    "module_url": analytics.dataPlaneUrl,\n'
+                '    "client_host": client.host,\n'
+                '}))\n'
+            )
+            result = subprocess.run(
+                [sys.executable, '-c', script],
+                cwd=tmpdir,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            import json
+            payload = json.loads(result.stdout)
+            self.assertIsNone(payload['sentinel'])
+            self.assertEqual(payload['module_url'], DEFAULT_HOST)
+            self.assertEqual(payload['client_host'], DEFAULT_HOST)
 
     def test_module_applies_consumer_settings(self):
         proxies = {'https': 'http://proxy.example:8080'}
