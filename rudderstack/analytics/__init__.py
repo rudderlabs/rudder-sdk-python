@@ -2,8 +2,31 @@ import sys
 import types
 from rudderstack.analytics.version import VERSION
 from rudderstack.analytics.client import Client
+from rudderstack.analytics.request import (
+    APIError,
+    RetryExhaustedError,
+    RetryableLaterError,
+)
+from rudderstack.analytics.retry import RetryConfig
 
 __version__ = VERSION
+
+__all__ = [
+    'APIError',
+    'Client',
+    'RetryConfig',
+    'RetryExhaustedError',
+    'RetryableLaterError',
+    'alias',
+    'flush',
+    'group',
+    'identify',
+    'join',
+    'page',
+    'screen',
+    'shutdown',
+    'track',
+]
 
 """Settings."""
 write_key = Client.DefaultConfig.write_key
@@ -20,6 +43,7 @@ upload_size = Client.DefaultConfig.upload_size
 proxies = Client.DefaultConfig.proxies
 thread = Client.DefaultConfig.thread
 max_retries = Client.DefaultConfig.max_retries
+retry_config = Client.DefaultConfig.retry_config
 before_enqueue = Client.DefaultConfig.before_enqueue
 before_enqueue_on_error = Client.DefaultConfig.before_enqueue_on_error
 
@@ -84,7 +108,8 @@ def _proxy(method, *args, **kwargs):
                                 upload_size=upload_size,
                                 upload_interval=upload_interval,
                                 before_enqueue=before_enqueue,
-                                before_enqueue_on_error=before_enqueue_on_error)
+                                before_enqueue_on_error=before_enqueue_on_error,
+                                retry_config=retry_config)
 
     fn = getattr(default_client, method)
     return fn(*args, **kwargs)

@@ -57,9 +57,15 @@ class TestInit(unittest.TestCase):
 
     def test_max_retries(self):
         self.assertIsNone(analytics.default_client)
-        client = Client('testsecret', host='https://example.test', max_retries=42)
+        client = Client('testsecret', host='https://example.test', max_retries=5, send=False)
         for consumer in client.consumers:
-            self.assertEqual(consumer.retries, 42)
+            self.assertEqual(consumer.retries, 5)
+        clamped_high = Client('testsecret', host='https://example.test', max_retries=42, send=False)
+        for consumer in clamped_high.consumers:
+            self.assertEqual(consumer.retries, 10)
+        clamped_low = Client('testsecret', host='https://example.test', max_retries=0, send=False)
+        for consumer in clamped_low.consumers:
+            self.assertEqual(consumer.retries, 1)
 
     def test_sync_mode(self):
         self.assertIsNone(analytics.default_client)

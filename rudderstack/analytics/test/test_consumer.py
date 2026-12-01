@@ -11,6 +11,7 @@ from queue import Queue
 
 from rudderstack.analytics.consumer import Consumer, MAX_MSG_SIZE
 from rudderstack.analytics.request import APIError
+from rudderstack.analytics.retry import RetryConfig, RetryExhaustedError
 
 
 TEST_WRITE_KEY = 'test-write-key'
@@ -162,56 +163,88 @@ class TestConsumer(unittest.TestCase):
                 'userId': 'userId'
             }
             # request() should succeed if the number of exceptions raised is
-            # less than the retries parameter.
+            # less than or equal to the retries parameter.
             if exception_count <= consumer.retries:
                 consumer.request([track])
             else:
                 # if exceptions are raised more times than the retries
-                # parameter, we expect the exception to be returned to
-                # the caller.
+                # parameter, we expect RetryExhaustedError (preserving the
+                # underlying exception family such as APIError).
                 try:
                     consumer.request([track])
-                except type(expected_exception) as exc:
-                    self.assertEqual(exc, expected_exception)
+                except RetryExhaustedError as exc:
+                    if isinstance(expected_exception, APIError):
+                        self.assertIsInstance(exc, APIError)
+                        self.assertEqual(exc.status, expected_exception.status)
                 else:
                     self.fail(
                         "request() should raise an exception if still failing "
                         "after %d retries" % consumer.retries)
 
     def test_request_retry(self):
+        fast_retry = RetryConfig(
+            max_retries=3,
+            base_delay=0.01,
+            jitter_ratio=0.0,
+            rate_limit_fallback_delay=0.1,
+        )
         # we should retry on general errors
-        consumer = Consumer(None, host=TEST_DATA_PLANE_URL, 
-        write_key=TEST_WRITE_KEY,)
+        consumer = Consumer(
+            None,
+            host=TEST_DATA_PLANE_URL,
+            write_key=TEST_WRITE_KEY,
+            retry_config=fast_retry,
+        )
         self._test_request_retry(consumer, Exception('generic exception'), 2)
 
         # we should retry on server errors
-        consumer = Consumer(None,host=TEST_DATA_PLANE_URL, 
-        write_key=TEST_WRITE_KEY,)
-        self._test_request_retry(consumer, APIError(
-            500, 'code', 'Internal Server Error'), 2)
+        consumer = Consumer(
+            None,
+            host=TEST_DATA_PLANE_URL,
+            write_key=TEST_WRITE_KEY,
+            retry_config=fast_retry,
+        )
+        self._test_request_retry(
+            consumer, APIError(500, 'code', 'Internal Server Error'), 2
+        )
 
         # we should retry on HTTP 429 errors
-        consumer = Consumer(None, host=TEST_DATA_PLANE_URL, 
-        write_key=TEST_WRITE_KEY,)
-        self._test_request_retry(consumer, APIError(
-            429, 'code', 'Too Many Requests'), 2)
+        consumer = Consumer(
+            None,
+            host=TEST_DATA_PLANE_URL,
+            write_key=TEST_WRITE_KEY,
+            retry_config=fast_retry,
+        )
+        self._test_request_retry(
+            consumer, APIError(429, 'code', 'Too Many Requests'), 2
+        )
 
-        # we should NOT retry on other client errors
-        consumer = Consumer(None,host=TEST_DATA_PLANE_URL, 
-        write_key=TEST_WRITE_KEY,)
+        # we should NOT retry on terminal 4xx client errors
+        consumer = Consumer(
+            None,
+            host=TEST_DATA_PLANE_URL,
+            write_key=TEST_WRITE_KEY,
+            retry_config=fast_retry,
+        )
         api_error = APIError(400, 'code', 'Client Errors')
         try:
             self._test_request_retry(consumer, api_error, 1)
-        except APIError:
-            pass
+        except APIError as exc:
+            self.assertNotIsInstance(exc, RetryExhaustedError)
+            self.assertEqual(exc.attempts, 1)
         else:
             self.fail('request() should not retry on client errors')
 
-        # test for number of exceptions raise > retries value
-        consumer = Consumer(None, host=TEST_DATA_PLANE_URL, 
-        write_key=TEST_WRITE_KEY, retries=3)
-        self._test_request_retry(consumer, APIError(
-            500, 'code', 'Internal Server Error'), 3)
+        # test for number of exceptions raised > retries value
+        consumer = Consumer(
+            None,
+            host=TEST_DATA_PLANE_URL,
+            write_key=TEST_WRITE_KEY,
+            retry_config=fast_retry,
+        )
+        self._test_request_retry(
+            consumer, APIError(500, 'code', 'Internal Server Error'), 4
+        )
 
     def test_pause(self):
         consumer = Consumer(None, host=TEST_DATA_PLANE_URL, 

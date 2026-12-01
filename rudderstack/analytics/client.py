@@ -9,6 +9,14 @@ import json
 from rudderstack.analytics.utils import guess_timezone, clean
 from rudderstack.analytics.consumer import Consumer, MAX_MSG_SIZE
 from rudderstack.analytics.request import post, DatetimeSerializer
+from rudderstack.analytics.retry import (
+    CooldownRegistry,
+    DEFAULT_MAX_RETRIES,
+    PROFILE_QUEUED,
+    PROFILE_SYNC_NO_QUEUE,
+    RetryConfig,
+    execute_with_retry,
+)
 from rudderstack.analytics.version import VERSION
 
 import queue
@@ -29,7 +37,8 @@ class Client(object):
         max_queue_size = 10000
         gzip = True
         timeout = 15
-        max_retries = 10
+        max_retries = DEFAULT_MAX_RETRIES
+        retry_config = None
         proxies = None
         thread = 1
         upload_interval = 0.5
@@ -55,7 +64,8 @@ class Client(object):
                  upload_size=DefaultConfig.upload_size,
                  upload_interval=DefaultConfig.upload_interval,
                  before_enqueue=DefaultConfig.before_enqueue,
-                 before_enqueue_on_error=DefaultConfig.before_enqueue_on_error,):
+                 before_enqueue_on_error=DefaultConfig.before_enqueue_on_error,
+                 retry_config=DefaultConfig.retry_config):
         """Configure a synchronous dict-to-dict/None hook and its 'send'/'drop' error policy.
 
         The hook runs once on the calling thread before queueing or sending.
@@ -73,6 +83,16 @@ class Client(object):
             raise AssertionError(
                 'before_enqueue_on_error must be one of {0}, got: {1}'.format(
                     BEFORE_ENQUEUE_ON_ERROR, before_enqueue_on_error))
+        if retry_config is not None and not isinstance(retry_config, RetryConfig):
+            raise AssertionError('retry_config must be a RetryConfig or None')
+
+        profile = PROFILE_SYNC_NO_QUEUE if sync_mode else PROFILE_QUEUED
+        raw_retry_config = (
+            retry_config
+            if retry_config is not None
+            else RetryConfig(max_retries=max_retries)
+        )
+        self.retry_config = raw_retry_config.validated(profile=profile)
 
         self.queue = queue.Queue(max_queue_size)
         self.write_key = write_key
@@ -92,8 +112,10 @@ class Client(object):
 
         if sync_mode:
             self.consumers = None
+            self._cooldown_registry = None
         else:
             self.consumers = []
+            self._cooldown_registry = CooldownRegistry()
             # On program exit, allow the consumer thread to exit cleanly.
             # This prevents exceptions and a messy shutdown when the
             # interpreter is destroyed before the daemon thread finishes
@@ -106,8 +128,10 @@ class Client(object):
                 consumer = Consumer(
                     self.queue, write_key, host=self.host, on_error=on_error,
                     upload_size=upload_size, upload_interval=upload_interval,
-                    gzip=gzip, retries=max_retries, timeout=timeout,
-                    proxies=proxies,
+                    gzip=gzip, retries=self.retry_config.max_retries,
+                    timeout=timeout, proxies=proxies,
+                    retry_config=self.retry_config,
+                    cooldown_registry=self._cooldown_registry,
                 )
                 self.consumers.append(consumer)
 
@@ -364,8 +388,7 @@ class Client(object):
 
         if self.sync_mode:
             self.log.debug('enqueued with blocking %s.', msg['type'])
-            post(self.write_key, self.host, gzip=self.gzip,
-                 timeout=self.timeout, proxies=self.proxies, batch=[msg])
+            self._send_sync([msg])
 
             return True, msg
 
@@ -437,6 +460,36 @@ class Client(object):
             validate_original()
             return msg
 
+    def _send_sync(self, batch, clock_fn=None, sleep_fn=None, jitter_fn=None):
+        """Send a batch synchronously under the sync_no_queue retry profile."""
+
+        def send_once(effective_timeout, retry_headers):
+            call_kwargs = {
+                'gzip': self.gzip,
+                'timeout': effective_timeout,
+                'proxies': self.proxies,
+                'batch': batch,
+            }
+            if retry_headers:
+                call_kwargs['retry_headers'] = retry_headers
+            return post(self.write_key, self.host, **call_kwargs)
+
+        extra = {}
+        if clock_fn is not None:
+            extra['clock_fn'] = clock_fn
+        if sleep_fn is not None:
+            extra['sleep_fn'] = sleep_fn
+        if jitter_fn is not None:
+            extra['jitter_fn'] = jitter_fn
+
+        return execute_with_retry(
+            send_once,
+            config=self.retry_config,
+            configured_timeout=self.timeout,
+            profile=PROFILE_SYNC_NO_QUEUE,
+            **extra,
+        )
+
     def flush(self):
         """Forces a flush from the internal queue to the server"""
         queue = self.queue
@@ -450,8 +503,10 @@ class Client(object):
         Blocks execution until finished
         """
         # sync_mode has no consumers (None); shutdown() must not raise there.
-        for consumer in self.consumers or []:
+        consumers = list(self.consumers or [])
+        for consumer in consumers:
             consumer.pause()
+        for consumer in consumers:
             try:
                 consumer.join()
             except RuntimeError:
