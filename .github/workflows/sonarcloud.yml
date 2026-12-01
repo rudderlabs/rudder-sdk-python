@@ -2,9 +2,9 @@ name: SonarCloud
 # Code analysis with test coverage. Not a required check: a SonarCloud outage does not block merging.
 on:
   push:
-    branches: ['master']
+    branches: ['master', 'v3.0.0']
   pull_request:
-    branches: ['master']
+    branches: ['master', 'v3.0.0']
     types: ['opened', 'reopened', 'synchronize']
 
 permissions:

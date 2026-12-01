@@ -1,7 +1,7 @@
 name: Lint and Test
 on:
   pull_request:
-    branches: ['master']
+    branches: ['master', 'v3.0.0']
     types: ['opened', 'reopened', 'synchronize']
 
 permissions:
