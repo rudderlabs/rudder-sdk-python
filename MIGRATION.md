@@ -26,8 +26,8 @@ In `2.x`, `Client` methods (`client.track(...)`, etc.) returned `(success, msg)`
 
 In `3.0`, module-level event functions return the exact `(success, message)` tuple from the underlying default `Client`:
 
-- `(True, msg)` when the event is accepted into the queue (or delivered in `sync_mode=True`).
-- `(False, msg)` when `send=False` or when the internal queue is full (`max_queue_size`).
+- `(True, msg)` when the event is accepted into the queue, delivered in `sync_mode=True`, or validated with `send=False` (when `send=False`, the SDK leaves the queue empty and does not upload the event).
+- `(False, msg)` when the internal queue is full (`max_queue_size`).
 - `(True, None)` when a `before_enqueue` hook returns `None` (or drops on hook error with `before_enqueue_on_error='drop'`).
 
 `flush()`, `join()`, and `shutdown()` still return `None`.
@@ -49,8 +49,9 @@ import rudderstack.analytics as analytics
 # Ignore the return value if you do not need it, or unpack (success, msg):
 success, msg = analytics.track('user-123', 'Item Purchased', {'sku': 'SKU-1'})
 if not success:
-    # Queue was full (or send=False)
-    print('Event was not enqueued:', msg['messageId'])
+    # Internal queue is full (max_queue_size). With send=False, track returns (True, msg)
+    # and leaves the queue empty without uploading.
+    print('Queue is full; event was not enqueued:', msg['messageId'])
 ```
 
 > **Important:** Do not write `if analytics.track(...):`. A non-empty tuple `(False, msg)` is truthy in Python. Always unpack `success, msg = analytics.track(...)` and check `success`.
@@ -134,6 +135,7 @@ analytics.dataPlaneUrl = 'https://YOUR_DATA_PLANE_URL'
 - **`Retry-After` and queued `429` cooldown**: Non-negative integer delay-seconds `Retry-After` headers set a minimum retry delay floor on any retryable response. In queued mode, `429` responses without a valid `Retry-After` default to a `30.0`s floor (`rate_limit_fallback_delay`) and pause the `(host, write_key)` scope so subsequent queued batches wait without burning retry attempts.
 - **Retry headers**: Retry attempts (`attempt >= 1`) send `Rsa-Retry-Attempt`, `Rsa-Since-Last-Attempt`, `Rsa-Since-First-Attempt`, and `Rsa-Retry-Reason`.
 - **`sync_mode=True` retries and exceptions**:
+  - `sync_mode=True` raises delivery exceptions directly to the caller on the calling thread without calling `on_error`. Handle `RetryableLaterError`, `RetryExhaustedError`, and `APIError` in a `try`/`except` block; `on_error` applies only to queued background delivery.
   - `sync_mode=True` now retries transient failures when the computed wait is `<= 5.0`s (`SYNC_MAX_BLOCKING_RETRY_DELAY`).
   - When a required retry wait in `sync_mode=True` exceeds `5.0`s (for example, `429` with `Retry-After: 30`), the SDK immediately raises `RetryableLaterError` (a subclass of `APIError` exposing `.retry_after` and `.retry_delay`) instead of blocking the caller thread.
   - When retry attempts or `max_elapsed_retry_time` are exhausted, the SDK raises `RetryExhaustedError` (via subclasses that also inherit from `APIError`, `requests.Timeout`, `requests.ConnectionError`, or `requests.RequestException`, so existing `except APIError:` and `except requests.RequestException:` handlers remain compatible).

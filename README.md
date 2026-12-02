@@ -37,7 +37,7 @@ import rudderstack.analytics as analytics
 
 analytics.write_key = 'YOUR_SOURCE_WRITE_KEY'
 analytics.dataPlaneUrl = 'https://YOUR_DATA_PLANE_URL'  # default: https://hosted.rudderlabs.com
-analytics.on_error = lambda error, batch: print('RudderStack error:', error)
+analytics.on_error = lambda error, batch: print('RudderStack error:', error)  # queued mode only
 analytics.debug = False
 analytics.gzip = True
 ```
@@ -52,7 +52,7 @@ from rudderstack.analytics import Client
 client = Client(
     'YOUR_SOURCE_WRITE_KEY',
     host='https://YOUR_DATA_PLANE_URL',
-    on_error=lambda error, batch: print('RudderStack error:', error),
+    on_error=lambda error, batch: print('RudderStack error:', error),  # queued mode only
 )
 ```
 
@@ -60,15 +60,15 @@ client = Client(
 
 `Client` (and the module-level `analytics` API) supports two delivery modes:
 
-- **Queued background mode (`sync_mode=False`, default)**: Events are validated and placed on an in-memory queue (`max_queue_size=10000`) and uploaded in batches by background `Consumer` thread(s). Event calls return `(success, message)` as soon as enqueueing completes, and delivery errors are reported to `on_error(error, batch)`. Call `flush()` to wait for queued events to drain or `shutdown()` to flush and stop worker threads cleanly before process exit.
-- **Synchronous blocking mode (`sync_mode=True`)**: No background worker threads are started. Each event call sends a single-event batch on the calling thread under bounded synchronous retry rules (with a `5s` maximum single retry wait) and raises delivery errors (`APIError`, `RetryableLaterError`, or `RetryExhaustedError`) directly to the caller after notifying `on_error` if configured.
+- **Queued background mode (`sync_mode=False`, default)**: Events are validated and placed on an in-memory queue (`max_queue_size=10000`) and uploaded in batches by background `Consumer` thread(s). Event calls return `(success, message)` as soon as enqueueing completes, and background delivery errors are reported to `on_error(error, batch)`. Call `flush()` to wait for queued events to drain or `shutdown()` to flush and stop worker threads cleanly before process exit.
+- **Synchronous blocking mode (`sync_mode=True`)**: No background worker threads are started. Each event call sends a single-event batch on the calling thread under bounded synchronous retry rules (with a `5s` maximum single retry wait) and raises delivery errors (`APIError`, `RetryableLaterError`, or `RetryExhaustedError`) directly to the caller without calling `on_error`. Catch these exceptions at the call site; `on_error` applies only to queued delivery.
 
 ## Sending Events
 
 Both module-level functions (`analytics.track`, `identify`, `group`, `alias`, `page`, `screen`) and `Client` methods return a `(success, message)` tuple:
 
-- `(True, msg)` when the event is accepted into the queue (or delivered in `sync_mode=True`).
-- `(False, msg)` when `send=False` or when the internal queue is full.
+- `(True, msg)` when the event is accepted into the queue, delivered in `sync_mode=True`, or validated with `send=False` (when `send=False`, the SDK leaves the queue empty and does not upload the event).
+- `(False, msg)` when the internal queue is full (`max_queue_size`).
 - `(True, None)` when the event is intentionally dropped by a `before_enqueue` hook.
 
 Unpack `(success, msg)` to inspect whether the event was accepted and access its enriched payload (including `messageId`):
@@ -118,7 +118,13 @@ Use `RetryConfig` to customize retry behavior within SDK-enforced safety bounds:
 | `rate_limit_fallback_delay` | `30.0`s | `0.1..300.0`s | Minimum delay floor for queued `429` responses when `Retry-After` is absent or invalid. |
 
 ```python
-from rudderstack.analytics import Client, RetryConfig, RetryExhaustedError, RetryableLaterError
+from rudderstack.analytics import (
+    APIError,
+    Client,
+    RetryConfig,
+    RetryExhaustedError,
+    RetryableLaterError,
+)
 
 client = Client(
     'YOUR_SOURCE_WRITE_KEY',
@@ -142,6 +148,9 @@ except RetryableLaterError as err:
     pass
 except RetryExhaustedError as err:
     # Retry attempts or max_elapsed_retry_time budget exhausted.
+    pass
+except APIError as err:
+    # Terminal non-retryable HTTP response (e.g. 400, 401, 413, 422).
     pass
 ```
 
