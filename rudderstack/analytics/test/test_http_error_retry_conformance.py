@@ -1,6 +1,8 @@
 """Conformance runner for all shared http-error-retry fixture IDs."""
 import json
 from pathlib import Path
+from queue import Queue
+from unittest import mock
 
 import pytest
 import requests
@@ -555,3 +557,103 @@ def test_shared_http_error_retry_conformance(fixture):
         return
 
     _run_kind_fixture(fixture['input']['delivery']['kind'], fixture)
+
+
+def test_extended_scope_cooldown_is_rechecked_before_sending():
+    clock = FakeClock(0.0)
+    registry = CooldownRegistry()
+    scope = ('https://example.dataplane', 'wk_123')
+    registry.pause(scope, 10.0)
+    observed = []
+
+    def sleep_with_concurrent_extension(duration):
+        clock.sleep(duration)
+        if len(clock.sleeps) == 1:
+            registry.pause(scope, 30.0)
+
+    def send_once(_timeout, retry_headers):
+        observed.append((clock.now, retry_headers))
+        return {'ok': True}
+
+    execute_with_retry(
+        send_once,
+        RetryConfig(max_retries=3, max_elapsed_retry_time=300.0, jitter_ratio=0.0),
+        profile=PROFILE_QUEUED,
+        cooldown_registry=registry,
+        scope_key=scope,
+        clock_fn=clock,
+        sleep_fn=sleep_with_concurrent_extension,
+    )
+
+    assert clock.sleeps == [10.0, 20.0]
+    assert observed == [(30.0, None)]
+
+
+def test_extended_scope_cooldown_exceeding_deadline_raises_without_sending():
+    clock = FakeClock(0.0)
+    registry = CooldownRegistry()
+    scope = ('https://example.dataplane', 'wk_123')
+    registry.pause(scope, 10.0)
+    calls = []
+
+    def sleep_with_concurrent_extension(duration):
+        clock.sleep(duration)
+        if len(clock.sleeps) == 1:
+            registry.pause(scope, 30.0)
+
+    def never_called(_timeout, retry_headers):
+        calls.append(retry_headers)
+        return {'ok': True}
+
+    with pytest.raises(RetryExhaustedError) as exc_info:
+        execute_with_retry(
+            never_called,
+            RetryConfig(
+                max_retries=3, max_elapsed_retry_time=25.0, jitter_ratio=0.0
+            ),
+            profile=PROFILE_QUEUED,
+            cooldown_registry=registry,
+            scope_key=scope,
+            clock_fn=clock,
+            sleep_fn=sleep_with_concurrent_extension,
+        )
+
+    assert calls == []
+    assert clock.sleeps == [10.0]
+    assert clock.now == 10.0
+    assert exc_info.value.reason == 'server-429'
+    assert exc_info.value.attempts == 0
+    assert exc_info.value.elapsed == 10.0
+
+
+def test_consumer_rechecks_extended_scope_cooldown_before_dequeue():
+    clock = FakeClock(0.0)
+    registry = CooldownRegistry()
+    q = Queue()
+    q.put({'type': 'track', 'event': 'Deferred Event', 'userId': 'u-1'})
+    consumer = Consumer(
+        q,
+        'wk_123',
+        host='https://example.dataplane',
+        upload_size=1,
+        upload_interval=1.0,
+        cooldown_registry=registry,
+        clock_fn=clock,
+    )
+    registry.pause(consumer._scope_key, 10.0)
+
+    def sleep_with_extension(duration):
+        clock.sleep(duration)
+        if len(clock.sleeps) == 1:
+            registry.pause(consumer._scope_key, 30.0)
+
+    send_times = []
+    with mock.patch.object(consumer, '_sleep', side_effect=sleep_with_extension), \
+            mock.patch(
+                'rudderstack.analytics.consumer.post',
+                side_effect=lambda *_a, **_kw: send_times.append(clock.now),
+            ):
+        assert consumer.upload() is True
+
+    assert clock.sleeps == [10.0, 20.0]
+    assert send_times == [30.0]

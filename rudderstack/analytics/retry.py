@@ -564,19 +564,20 @@ def _wait_for_scope_cooldown(
     clock_fn,
     sleep_fn,
 ):
-    remaining_cooldown = cooldown_registry.remaining(scope_key, clock_fn())
-    if remaining_cooldown <= 0.0:
-        return
-    now = clock_fn()
-    if now + remaining_cooldown >= deadline:
-        raise make_retry_exhausted_error(
-            last_exc,
-            reason=last_reason or 'server-429',
-            attempts=attempts,
-            elapsed=now - started_at,
-            retry_after=last_retry_after,
-        )
-    sleep_fn(remaining_cooldown)
+    while True:
+        now = clock_fn()
+        remaining_cooldown = cooldown_registry.remaining(scope_key, now)
+        if remaining_cooldown <= 0.0:
+            return
+        if now + remaining_cooldown >= deadline:
+            raise make_retry_exhausted_error(
+                last_exc,
+                reason=last_reason or 'server-429',
+                attempts=attempts,
+                elapsed=now - started_at,
+                retry_after=last_retry_after,
+            )
+        sleep_fn(remaining_cooldown)
 
 
 def _next_retry_delay_or_raise(

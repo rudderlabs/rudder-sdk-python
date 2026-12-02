@@ -105,16 +105,16 @@ class Consumer(Thread):
             raise RetryAbortedError('consumer stopped')
 
     def _wait_before_dequeue_if_cooling_down(self):
-        remaining = self._cooldown_registry.remaining(
-            self._scope_key, self._clock_fn()
-        )
-        if remaining <= 0.0:
-            return True
-        try:
-            self._sleep(remaining)
-            return True
-        except RetryAbortedError:
-            return False
+        while True:
+            remaining = self._cooldown_registry.remaining(
+                self._scope_key, self._clock_fn()
+            )
+            if remaining <= 0.0:
+                return True
+            try:
+                self._sleep(remaining)
+            except RetryAbortedError:
+                return False
 
     def upload(self):
         """Upload the next batch of items, return whether successful."""
