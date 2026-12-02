@@ -13,8 +13,6 @@ import time
 from requests.adapters import HTTPAdapter
 from requests.auth import HTTPBasicAuth
 from requests import ReadTimeout, RequestException, Response, sessions
-from urllib3.connection import HTTPConnection, HTTPSConnection
-from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 
 from rudderstack.analytics.retry import (
     APIError,
@@ -70,7 +68,7 @@ class _DeadlineHTTPResponse(http.client.HTTPResponse):
             raw.__class__ = _DeadlineSocketIO
 
 
-class _DeadlineHTTPConnection(HTTPConnection):
+class _DeadlineConnectionMixin:
     response_class = _DeadlineHTTPResponse
 
     def send(self, data):
@@ -80,28 +78,44 @@ class _DeadlineHTTPConnection(HTTPConnection):
         return super().send(data)
 
 
-class _DeadlineHTTPSConnection(HTTPSConnection):
-    response_class = _DeadlineHTTPResponse
-
-    def send(self, data):
-        step_timeout = _compute_active_step_timeout()
-        if step_timeout is not None and self.sock is not None:
-            self.sock.settimeout(step_timeout)
-        return super().send(data)
+_deadline_pool_classes = {}
+_deadline_pool_classes_lock = threading.Lock()
 
 
-class _DeadlineHTTPConnectionPool(HTTPConnectionPool):
-    ConnectionCls = _DeadlineHTTPConnection
+def _deadline_pool_class(pool_cls):
+    """Return a subclass of `pool_cls` whose connections apply the deadline.
+
+    The subclass keeps the connection class of `pool_cls`, so a proxy
+    manager keeps its own transport, for example a SOCKS connection.
+    """
+    if getattr(pool_cls, '_rudder_deadline_pool', False):
+        return pool_cls
+    with _deadline_pool_classes_lock:
+        deadline_pool_cls = _deadline_pool_classes.get(pool_cls)
+        if deadline_pool_cls is None:
+            conn_cls = pool_cls.ConnectionCls
+            deadline_conn_cls = type(
+                '_Deadline' + conn_cls.__name__,
+                (_DeadlineConnectionMixin, conn_cls),
+                {},
+            )
+            deadline_pool_cls = type(
+                '_Deadline' + pool_cls.__name__,
+                (pool_cls,),
+                {
+                    'ConnectionCls': deadline_conn_cls,
+                    '_rudder_deadline_pool': True,
+                },
+            )
+            _deadline_pool_classes[pool_cls] = deadline_pool_cls
+    return deadline_pool_cls
 
 
-class _DeadlineHTTPSConnectionPool(HTTPSConnectionPool):
-    ConnectionCls = _DeadlineHTTPSConnection
-
-
-_DEADLINE_POOL_CLASSES = {
-    'http': _DeadlineHTTPConnectionPool,
-    'https': _DeadlineHTTPSConnectionPool,
-}
+def _apply_deadline_pool_classes(manager):
+    manager.pool_classes_by_scheme = {
+        scheme: _deadline_pool_class(pool_cls)
+        for scheme, pool_cls in manager.pool_classes_by_scheme.items()
+    }
 
 
 class _DeadlineHTTPAdapter(HTTPAdapter):
@@ -109,11 +123,11 @@ class _DeadlineHTTPAdapter(HTTPAdapter):
         super().init_poolmanager(
             connections, maxsize, block=block, **pool_kwargs
         )
-        self.poolmanager.pool_classes_by_scheme = _DEADLINE_POOL_CLASSES
+        _apply_deadline_pool_classes(self.poolmanager)
 
     def proxy_manager_for(self, proxy, **proxy_kwargs):
         manager = super().proxy_manager_for(proxy, **proxy_kwargs)
-        manager.pool_classes_by_scheme = _DEADLINE_POOL_CLASSES
+        _apply_deadline_pool_classes(manager)
         return manager
 
 
