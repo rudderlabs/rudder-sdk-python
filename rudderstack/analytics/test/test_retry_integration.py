@@ -423,6 +423,30 @@ def test_module_exports_retry_types_and_forwards_retry_config():
     assert analytics.APIError is APIError
 
 
+def _parse_content_length(header_block):
+    for line in header_block.split(b'\r\n')[1:]:
+        if line.lower().startswith(b'content-length:'):
+            return int(line.split(b':', 1)[1].strip())
+    return 0
+
+
+def _read_http_request(conn):
+    buf = b''
+    while b'\r\n\r\n' not in buf:
+        chunk = conn.recv(65536)
+        if not chunk:
+            return buf
+        buf += chunk
+    head, body = buf.split(b'\r\n\r\n', 1)
+    content_len = _parse_content_length(head)
+    while len(body) < content_len:
+        chunk = conn.recv(65536)
+        if not chunk:
+            break
+        body += chunk
+    return head + b'\r\n\r\n' + body
+
+
 def _serve_trickle_step(conn, step):
     if callable(step):
         step(conn)
@@ -464,7 +488,7 @@ def trickle_tcp_server(steps):
             with conn:
                 conn.settimeout(1.0)
                 try:
-                    conn.recv(65536)
+                    _read_http_request(conn)
                 except OSError:
                     pass
                 step = (
@@ -616,13 +640,13 @@ def test_zero_length_and_gzip_error_responses_preserve_keepalive_pool():
         conn.sendall(
             b'HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n'
         )
-        conn.recv(65536)
+        _read_http_request(conn)
         head = (
             b'HTTP/1.1 401 Unauthorized\r\n'
             b'Content-Type: application/json\r\n'
             b'Content-Encoding: gzip\r\n'
             + f'Content-Length: {len(gz_error)}\r\n'.encode('ascii')
-            + b'Connection: keep-alive\r\n\r\n'
+            + b'Connection: close\r\n\r\n'
         )
         conn.sendall(head + gz_error)
 

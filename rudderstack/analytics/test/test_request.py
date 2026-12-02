@@ -6,6 +6,7 @@ from unittest import mock
 import json
 import requests
 
+from rudderstack.analytics.client import Client
 from rudderstack.analytics.request import (
     APIError,
     DatetimeSerializer,
@@ -13,6 +14,7 @@ from rudderstack.analytics.request import (
     _gzip_json,
     post,
 )
+from rudderstack.analytics.retry import RetryConfig
 from rudderstack.analytics.test.test_constants import TEST_PROXY
 
 
@@ -231,3 +233,34 @@ class TestRequests(unittest.TestCase):
         raw.read1.assert_not_called()
         raw.close.assert_called()
         conn.close.assert_called_once()
+
+    @mock.patch('rudderstack.analytics.request._session.post')
+    def test_unexpected_body_stream_error_preserves_200_without_retry(
+        self, session_post
+    ):
+        def make_broken_200(*_args, **_kwargs):
+            res = requests.Response()
+            res.status_code = 200
+            res._content = False
+            raw = mock.Mock(closed=False, length_remaining=10)
+            raw.stream.side_effect = AttributeError('missing read1')
+            conn = mock.Mock(sock=None)
+            raw._connection = conn
+            raw._fp = None
+            res.raw = raw
+            return res
+
+        session_post.side_effect = make_broken_200
+        client = Client(
+            TEST_WRITE_KEY,
+            host=TEST_DATA_PLANE_URL,
+            sync_mode=True,
+            retry_config=RetryConfig(
+                max_retries=3, base_delay=0.01, jitter_ratio=0.0
+            ),
+        )
+        ok, msg = client.track('user-1', 'Accepted Once')
+
+        self.assertTrue(ok)
+        self.assertEqual(msg['event'], 'Accepted Once')
+        self.assertEqual(session_post.call_count, 1)

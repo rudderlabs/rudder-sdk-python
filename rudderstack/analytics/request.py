@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from io import BytesIO
 from gzip import GzipFile
@@ -5,10 +6,11 @@ import logging
 import json
 import base64
 import re
+import socket
+import threading
 import time
 from requests.auth import HTTPBasicAuth
 from requests import ReadTimeout, RequestException, Response, sessions
-from urllib3.exceptions import HTTPError as Urllib3HTTPError
 
 from rudderstack.analytics.retry import (
     APIError,
@@ -19,7 +21,42 @@ from rudderstack.analytics.retry import (
 from rudderstack.analytics.version import VERSION
 from rudderstack.analytics.utils import remove_trailing_slash
 
+_deadline_local = threading.local()
 _session = sessions.Session()
+
+
+def _compute_active_step_timeout():
+    state = getattr(_deadline_local, 'current', None)
+    if state is None:
+        return None
+    deadline, per_read_timeout, clock_fn = state
+    if deadline is None:
+        return per_read_timeout
+    remaining = deadline - clock_fn()
+    if remaining <= 0:
+        raise socket.timeout('timed out')
+    if per_read_timeout is None:
+        return remaining
+    return min(per_read_timeout, remaining)
+
+
+@contextmanager
+def _deadline_scope(deadline, per_read_timeout, clock_fn):
+    previous = getattr(_deadline_local, 'current', None)
+    _deadline_local.current = (deadline, per_read_timeout, clock_fn)
+    try:
+        yield
+    finally:
+        _deadline_local.current = previous
+
+
+class _DeadlineSocketIO(socket.SocketIO):
+    def readinto(self, b):
+        step_timeout = _compute_active_step_timeout()
+        if step_timeout is not None and self._sock is not None:
+            self._sock.settimeout(step_timeout)
+        return super().readinto(b)
+
 
 __all__ = [
     'APIError',
@@ -175,15 +212,13 @@ def _drain_response_body(
         res._content_consumed = True
         return False
 
-    sock = _find_response_socket(raw)
-    orig_timeout = sock.gettimeout() if sock is not None else None
+    fp_raw = _attach_deadline_socket_io(raw)
     try:
-        raw_bytes = _read_raw_chunks(
-            raw, sock, body_deadline, per_read_timeout, clock_fn
-        )
-        _decode_and_finalize_body(res, raw, raw_bytes, sock, orig_timeout)
+        _check_unbuffered_deadline(raw, fp_raw, body_deadline, clock_fn)
+        with _deadline_scope(body_deadline, per_read_timeout, clock_fn):
+            _ = res.content
         return False
-    except (RequestException, Urllib3HTTPError, OSError, EOFError) as error:
+    except Exception as error:
         _discard_unread_stream(res, raw)
         log.debug(
             'response body read failed after status %s: %s',
@@ -197,7 +232,7 @@ def _drain_eager_body(res, status_code, write_key, log):
     try:
         _ = res.content
         return False
-    except RequestException as error:
+    except Exception as error:
         log.debug(
             'response body read failed after status %s: %s',
             status_code,
@@ -206,63 +241,23 @@ def _drain_eager_body(res, status_code, write_key, log):
         return True
 
 
-def _find_response_socket(raw):
-    conn = getattr(raw, '_connection', None)
-    sock = getattr(conn, 'sock', None)
-    if sock is not None:
-        return sock
+def _attach_deadline_socket_io(raw):
     fp = getattr(raw, '_fp', None)
     buf = getattr(fp, 'fp', None)
-    raw_io = getattr(buf, 'raw', None)
-    return getattr(raw_io, '_sock', None)
+    fp_raw = getattr(buf, 'raw', None)
+    if type(fp_raw) is socket.SocketIO:
+        fp_raw.__class__ = _DeadlineSocketIO
+    return fp_raw
 
 
-def _step_read_timeout(body_deadline, per_read_timeout, clock_fn):
-    if body_deadline is None:
-        return per_read_timeout
-    remaining = body_deadline - clock_fn()
-    if remaining <= 0:
+def _check_unbuffered_deadline(raw, fp_raw, body_deadline, clock_fn):
+    if fp_raw is not None or body_deadline is None:
+        return
+    if (
+        clock_fn() >= body_deadline
+        and getattr(raw, 'length_remaining', None) != 0
+    ):
         raise ReadTimeout('response body read exceeded deadline')
-    if per_read_timeout is None:
-        return remaining
-    return min(per_read_timeout, remaining)
-
-
-def _read_raw_chunks(raw, sock, body_deadline, per_read_timeout, clock_fn):
-    if getattr(raw, 'length_remaining', None) == 0:
-        raw.read1(8192, decode_content=False)
-        return b''
-
-    chunks = []
-    while not getattr(raw, 'closed', False):
-        step_timeout = _step_read_timeout(body_deadline, per_read_timeout, clock_fn)
-        if sock is not None and step_timeout is not None:
-            sock.settimeout(step_timeout)
-        chunk = raw.read1(8192, decode_content=False)
-        if not chunk:
-            break
-        chunks.append(chunk)
-    return b''.join(chunks)
-
-
-def _decode_and_finalize_body(res, raw, raw_bytes, sock, orig_timeout):
-    init_decoder = getattr(raw, '_init_decoder', None)
-    if callable(init_decoder):
-        init_decoder()
-    if getattr(raw, '_decoder', None) is not None:
-        body = raw._decode(raw_bytes, decode_content=True, flush_decoder=True)
-    else:
-        body = raw_bytes
-    res._content = body
-    res._content_consumed = True
-    if sock is not None and orig_timeout is not None:
-        try:
-            sock.settimeout(orig_timeout)
-        except OSError:
-            pass
-    release_conn = getattr(raw, 'release_conn', None)
-    if callable(release_conn):
-        release_conn()
 
 
 def _discard_unread_stream(res, raw):
