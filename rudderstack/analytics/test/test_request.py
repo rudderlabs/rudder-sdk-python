@@ -218,13 +218,14 @@ class TestRequests(unittest.TestCase):
         res.raw = raw
         session_post.return_value = res
 
+        ticks = iter([9.5, 10.0, 10.0, 10.0])
         with self.assertRaises(APIError) as raised:
             post(
                 TEST_WRITE_KEY,
                 host=TEST_DATA_PLANE_URL,
                 batch=[],
                 deadline=10.0,
-                clock_fn=lambda: 10.0,
+                clock_fn=lambda: next(ticks, 10.0),
             )
 
         self.assertEqual(raised.exception.status, 429)
@@ -264,3 +265,17 @@ class TestRequests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(msg['event'], 'Accepted Once')
         self.assertEqual(session_post.call_count, 1)
+
+    @mock.patch('rudderstack.analytics.request._session.post')
+    def test_expired_request_deadline_fails_before_session_post(
+        self, session_post
+    ):
+        with self.assertRaises(requests.ReadTimeout):
+            post(
+                TEST_WRITE_KEY,
+                host=TEST_DATA_PLANE_URL,
+                batch=[],
+                deadline=5.0,
+                clock_fn=lambda: 5.0,
+            )
+        session_post.assert_not_called()

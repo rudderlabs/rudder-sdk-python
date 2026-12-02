@@ -5,24 +5,28 @@ from gzip import GzipFile
 import logging
 import json
 import base64
+import http.client
 import re
 import socket
 import threading
 import time
+from requests.adapters import HTTPAdapter
 from requests.auth import HTTPBasicAuth
 from requests import ReadTimeout, RequestException, Response, sessions
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 
 from rudderstack.analytics.retry import (
     APIError,
     RetryExhaustedError,
     RetryableLaterError,
+    clamp_request_timeout,
     parse_retry_after_header,
 )
 from rudderstack.analytics.version import VERSION
 from rudderstack.analytics.utils import remove_trailing_slash
 
 _deadline_local = threading.local()
-_session = sessions.Session()
 
 
 def _compute_active_step_timeout():
@@ -56,6 +60,78 @@ class _DeadlineSocketIO(socket.SocketIO):
         if step_timeout is not None and self._sock is not None:
             self._sock.settimeout(step_timeout)
         return super().readinto(b)
+
+
+class _DeadlineHTTPResponse(http.client.HTTPResponse):
+    def __init__(self, sock, *args, **kwargs):
+        super().__init__(sock, *args, **kwargs)
+        raw = getattr(self.fp, 'raw', None)
+        if type(raw) is socket.SocketIO:
+            raw.__class__ = _DeadlineSocketIO
+
+
+class _DeadlineHTTPConnection(HTTPConnection):
+    response_class = _DeadlineHTTPResponse
+
+    def send(self, data):
+        step_timeout = _compute_active_step_timeout()
+        if step_timeout is not None and self.sock is not None:
+            self.sock.settimeout(step_timeout)
+        return super().send(data)
+
+
+class _DeadlineHTTPSConnection(HTTPSConnection):
+    response_class = _DeadlineHTTPResponse
+
+    def send(self, data):
+        step_timeout = _compute_active_step_timeout()
+        if step_timeout is not None and self.sock is not None:
+            self.sock.settimeout(step_timeout)
+        return super().send(data)
+
+
+class _DeadlineHTTPConnectionPool(HTTPConnectionPool):
+    ConnectionCls = _DeadlineHTTPConnection
+
+
+class _DeadlineHTTPSConnectionPool(HTTPSConnectionPool):
+    ConnectionCls = _DeadlineHTTPSConnection
+
+
+_DEADLINE_POOL_CLASSES = {
+    'http': _DeadlineHTTPConnectionPool,
+    'https': _DeadlineHTTPSConnectionPool,
+}
+
+
+class _DeadlineHTTPAdapter(HTTPAdapter):
+    def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+        super().init_poolmanager(
+            connections, maxsize, block=block, **pool_kwargs
+        )
+        self.poolmanager.pool_classes_by_scheme = _DEADLINE_POOL_CLASSES
+
+    def proxy_manager_for(self, proxy, **proxy_kwargs):
+        manager = super().proxy_manager_for(proxy, **proxy_kwargs)
+        manager.pool_classes_by_scheme = _DEADLINE_POOL_CLASSES
+        return manager
+
+
+def _ensure_deadline_adapters(session):
+    if not isinstance(session, sessions.Session):
+        return
+    for prefix in ('http://', 'https://'):
+        if type(session.adapters.get(prefix)) is HTTPAdapter:
+            session.mount(prefix, _DeadlineHTTPAdapter())
+
+
+def _create_session():
+    session = sessions.Session()
+    _ensure_deadline_adapters(session)
+    return session
+
+
+_session = _create_session()
 
 
 __all__ = [
@@ -112,7 +188,9 @@ def post(
 
     safe_error = None
     try:
-        res = _session.post(url, **request_kwargs)
+        res, read_timeout = _post_with_deadline(
+            url, request_kwargs, timeout, deadline, clock_fn
+        )
     except RequestException as error:
         safe_error = _redact_request_exception(error, write_key)
     # Raised outside the handler so the original error, whose request holds
@@ -120,7 +198,6 @@ def post(
     if safe_error is not None:
         raise safe_error
 
-    read_timeout = _extract_read_timeout(timeout)
     body_deadline = _compute_body_deadline(deadline, read_timeout, clock_fn)
     return _handle_response(
         res,
@@ -130,6 +207,19 @@ def post(
         per_read_timeout=read_timeout,
         clock_fn=clock_fn,
     )
+
+
+def _post_with_deadline(url, request_kwargs, timeout, deadline, clock_fn):
+    read_timeout = _extract_read_timeout(timeout)
+    if deadline is not None:
+        remaining = deadline - clock_fn()
+        if remaining <= 0:
+            raise ReadTimeout('request exceeded retry deadline')
+        request_kwargs['timeout'] = clamp_request_timeout(timeout, remaining)
+    _ensure_deadline_adapters(_session)
+    with _deadline_scope(deadline, read_timeout, clock_fn):
+        res = _session.post(url, **request_kwargs)
+    return res, read_timeout
 
 
 def _extract_read_timeout(timeout):

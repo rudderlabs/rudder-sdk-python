@@ -662,3 +662,52 @@ def test_zero_length_and_gzip_error_responses_preserve_keepalive_pool():
         assert exc_info.value.message == 'Denied'
 
     assert len(accepted) == 1
+
+
+def test_slow_response_headers_exceeding_budget_fail_with_client_timeout():
+    def slow_header_lines(conn):
+        conn.sendall(b'HTTP/1.1 200 OK\r\n')
+        for idx in range(11):
+            time.sleep(0.04)
+            try:
+                conn.sendall(f'X-Slow-{idx}: 1\r\n'.encode('ascii'))
+            except OSError:
+                return
+        try:
+            conn.sendall(b'Content-Length: 2\r\n\r\n{}')
+        except OSError:
+            return
+
+    fast_200 = (
+        b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}',
+        b'',
+        0.0,
+    )
+    with trickle_tcp_server([slow_header_lines, fast_200]) as (url, accepted):
+        tight_client = Client(
+            'wk-slow-hdr',
+            host=url,
+            sync_mode=True,
+            gzip=False,
+            retry_config=RetryConfig(
+                max_retries=3,
+                max_elapsed_retry_time=0.1,
+                base_delay=0.01,
+                jitter_ratio=0.0,
+            ),
+        )
+        start = time.monotonic()
+        with pytest.raises(RetryExhaustedError) as exc_info:
+            tight_client.track('user-1', 'Slow Headers')
+        elapsed = time.monotonic() - start
+
+        assert isinstance(exc_info.value, requests.Timeout)
+        assert exc_info.value.reason == 'client-timeout'
+        assert exc_info.value.attempts == 1
+        assert elapsed < 0.22
+
+        healthy_client = Client('wk-slow-hdr', host=url, sync_mode=True, gzip=False)
+        ok, _ = healthy_client.track('user-1', 'Follow-up Fast 200')
+        assert ok is True
+
+    assert len(accepted) == 2
