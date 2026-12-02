@@ -5,6 +5,7 @@ import numbers
 import atexit
 import copy
 import json
+import time
 
 from rudderstack.analytics.utils import guess_timezone, clean
 from rudderstack.analytics.consumer import Consumer, MAX_MSG_SIZE
@@ -462,13 +463,16 @@ class Client(object):
 
     def _send_sync(self, batch, clock_fn=None, sleep_fn=None, jitter_fn=None):
         """Send a batch synchronously under the sync_no_queue retry profile."""
+        effective_clock = clock_fn if clock_fn is not None else time.monotonic
 
-        def send_once(effective_timeout, retry_headers):
+        def send_once(effective_timeout, retry_headers, deadline=None):
             call_kwargs = {
                 'gzip': self.gzip,
                 'timeout': effective_timeout,
                 'proxies': self.proxies,
                 'batch': batch,
+                'deadline': deadline,
+                'clock_fn': effective_clock,
             }
             if retry_headers:
                 call_kwargs['retry_headers'] = retry_headers

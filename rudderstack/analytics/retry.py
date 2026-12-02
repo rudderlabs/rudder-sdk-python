@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import inspect
 import logging
 import math
 import random
@@ -637,6 +638,22 @@ def _next_retry_delay_or_raise(
     return delay
 
 
+def _build_deadline_sender(send_fn):
+    try:
+        params = inspect.signature(send_fn).parameters.values()
+    except (TypeError, ValueError):
+        return lambda timeout, headers, _deadline: send_fn(timeout, headers)
+    accepts_deadline = any(
+        p.kind == inspect.Parameter.VAR_KEYWORD or p.name == 'deadline'
+        for p in params
+    )
+    if accepts_deadline:
+        return lambda timeout, headers, deadline: send_fn(
+            timeout, headers, deadline=deadline
+        )
+    return lambda timeout, headers, _deadline: send_fn(timeout, headers)
+
+
 def execute_with_retry(
     send_fn,
     config,
@@ -650,6 +667,7 @@ def execute_with_retry(
 ):
     """Run an HTTP batch send with shared classification, Retry-After, and budgets."""
     validated = config.validated(profile=profile)
+    invoke_send = _build_deadline_sender(send_fn)
     started_at = clock_fn()
     deadline = started_at + validated.max_elapsed_retry_time
     attempts = 0
@@ -698,7 +716,7 @@ def execute_with_retry(
         last_attempt_at = now
 
         try:
-            return send_fn(effective_timeout, retry_headers)
+            return invoke_send(effective_timeout, retry_headers, deadline)
         except Exception as exc:
             attempts += 1
             after_call = clock_fn()

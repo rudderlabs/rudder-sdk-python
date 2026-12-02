@@ -421,3 +421,220 @@ def test_module_exports_retry_types_and_forwards_retry_config():
     assert analytics.RetryExhaustedError is RetryExhaustedError
     assert analytics.RetryableLaterError is RetryableLaterError
     assert analytics.APIError is APIError
+
+
+def _serve_trickle_step(conn, step):
+    if callable(step):
+        step(conn)
+        return
+    head_bytes, body_bytes, byte_delay = step
+    conn.sendall(head_bytes)
+    for idx in range(len(body_bytes)):
+        time.sleep(byte_delay)
+        try:
+            conn.sendall(body_bytes[idx:idx + 1])
+        except OSError:
+            break
+
+
+@contextmanager
+def trickle_tcp_server(steps):
+    """Serve scripted raw or byte-trickled HTTP responses over loopback TCP."""
+    accepted = []
+    ready = Event()
+    stop = Event()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(('127.0.0.1', 0))
+    sock.listen(8)
+    sock.settimeout(0.05)
+    port = sock.getsockname()[1]
+    remaining_steps = list(steps)
+
+    def serve():
+        ready.set()
+        while not stop.is_set():
+            try:
+                conn, _ = sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            accepted.append(True)
+            with conn:
+                conn.settimeout(1.0)
+                try:
+                    conn.recv(65536)
+                except OSError:
+                    pass
+                step = (
+                    remaining_steps.pop(0)
+                    if remaining_steps
+                    else (b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}', b'', 0.0)
+                )
+                _serve_trickle_step(conn, step)
+
+    worker = Thread(target=serve, daemon=True)
+    worker.start()
+    ready.wait(timeout=1)
+    try:
+        yield f'http://127.0.0.1:{port}', accepted
+    finally:
+        stop.set()
+        sock.close()
+        worker.join(timeout=2)
+
+
+def test_trickled_body_is_bounded_by_budget_and_discards_half_read_socket():
+    trickle_200 = (
+        b'HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: keep-alive\r\n\r\n',
+        b'{"ok": true}',
+        0.04,
+    )
+    fast_200 = (
+        b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n{}',
+        b'',
+        0.0,
+    )
+    with trickle_tcp_server([trickle_200, fast_200]) as (url, accepted):
+        client = Client(
+            'wk-trickle',
+            host=url,
+            sync_mode=True,
+            gzip=False,
+            retry_config=RetryConfig(
+                max_retries=3,
+                max_elapsed_retry_time=0.1,
+                base_delay=0.01,
+                jitter_ratio=0.0,
+            ),
+        )
+        start = time.monotonic()
+        ok, _ = client.track('user-1', 'Trickled 200')
+        elapsed = time.monotonic() - start
+        assert ok is True
+        assert elapsed < 0.22
+
+        ok2, _ = client.track('user-1', 'Follow-up Fast 200')
+        assert ok2 is True
+
+    assert len(accepted) == 2
+
+
+def test_trickled_error_bodies_preserve_status_and_retry_after_within_budget():
+    trickle_401 = (
+        b'HTTP/1.1 401 Unauthorized\r\nContent-Length: 12\r\n\r\n',
+        b'{"code":"x"}',
+        0.04,
+    )
+    trickle_429 = (
+        b'HTTP/1.1 429 Too Many Requests\r\nRetry-After: 8\r\nContent-Length: 12\r\n\r\n',
+        b'{"code":"r"}',
+        0.04,
+    )
+
+    with trickle_tcp_server([trickle_401]) as (url_401, accepted_401):
+        client_401 = Client(
+            'wk-trickle',
+            host=url_401,
+            sync_mode=True,
+            gzip=False,
+            retry_config=RetryConfig(
+                max_retries=3,
+                max_elapsed_retry_time=0.1,
+                base_delay=0.01,
+                jitter_ratio=0.0,
+            ),
+        )
+        start = time.monotonic()
+        with pytest.raises(APIError) as exc_401:
+            client_401.track('user-1', 'Trickled 401')
+        elapsed_401 = time.monotonic() - start
+
+    assert exc_401.value.status == 401
+    assert exc_401.value.outcome == 'terminal'
+    assert exc_401.value.attempts == 1
+    assert len(accepted_401) == 1
+    assert elapsed_401 < 0.22
+
+    with trickle_tcp_server([trickle_429]) as (url_429, accepted_429):
+        client_429_budget = Client(
+            'wk-trickle',
+            host=url_429,
+            sync_mode=True,
+            gzip=False,
+            retry_config=RetryConfig(
+                max_retries=3,
+                max_elapsed_retry_time=0.1,
+                base_delay=0.01,
+                jitter_ratio=0.0,
+            ),
+        )
+        start = time.monotonic()
+        with pytest.raises(RetryExhaustedError) as exc_429_budget:
+            client_429_budget.track('user-1', 'Trickled 429 Budget')
+        elapsed_429 = time.monotonic() - start
+
+    assert isinstance(exc_429_budget.value, APIError)
+    assert exc_429_budget.value.status == 429
+    assert exc_429_budget.value.reason == 'server-429'
+    assert exc_429_budget.value.retry_after == 8.0
+    assert exc_429_budget.value.attempts == 1
+    assert len(accepted_429) == 1
+    assert elapsed_429 < 0.22
+
+    with trickle_tcp_server([trickle_429]) as (url_429_cap, accepted_429_cap):
+        client_429_cap = Client(
+            'wk-trickle',
+            host=url_429_cap,
+            sync_mode=True,
+            gzip=False,
+            timeout=0.1,
+            retry_config=RetryConfig(
+                max_retries=3,
+                max_elapsed_retry_time=30.0,
+                base_delay=0.01,
+                jitter_ratio=0.0,
+            ),
+        )
+        start = time.monotonic()
+        with pytest.raises(RetryableLaterError) as exc_429_cap:
+            client_429_cap.track('user-1', 'Trickled 429 Timeout')
+        elapsed_429_cap = time.monotonic() - start
+
+    assert exc_429_cap.value.status == 429
+    assert exc_429_cap.value.retry_after == 8.0
+    assert exc_429_cap.value.attempts == 1
+    assert len(accepted_429_cap) == 1
+    assert elapsed_429_cap < 0.22
+
+
+def test_zero_length_and_gzip_error_responses_preserve_keepalive_pool():
+    gz_error = gzip.compress(b'{"code":"invalid_write_key","message":"Denied"}')
+
+    def serve_keepalive_pair(conn):
+        conn.sendall(
+            b'HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n'
+        )
+        conn.recv(65536)
+        head = (
+            b'HTTP/1.1 401 Unauthorized\r\n'
+            b'Content-Type: application/json\r\n'
+            b'Content-Encoding: gzip\r\n'
+            + f'Content-Length: {len(gz_error)}\r\n'.encode('ascii')
+            + b'Connection: keep-alive\r\n\r\n'
+        )
+        conn.sendall(head + gz_error)
+
+    with trickle_tcp_server([serve_keepalive_pair]) as (url, accepted):
+        client = Client('wk-pool', host=url, sync_mode=True, gzip=False)
+        ok, _ = client.track('user-1', 'Empty 204')
+        assert ok is True
+
+        with pytest.raises(APIError) as exc_info:
+            client.track('user-1', 'Gzipped 401')
+        assert exc_info.value.status == 401
+        assert exc_info.value.code == 'invalid_write_key'
+        assert exc_info.value.message == 'Denied'
+
+    assert len(accepted) == 1

@@ -190,12 +190,14 @@ class Consumer(Thread):
     def request(self, batch):
         """Attempt to upload the batch under the shared HTTP retry contract."""
 
-        def send_once(effective_timeout, retry_headers):
+        def send_once(effective_timeout, retry_headers, deadline=None):
             call_kwargs = {
                 'gzip': self.gzip,
                 'timeout': effective_timeout,
                 'batch': batch,
                 'proxies': self.proxies,
+                'deadline': deadline,
+                'clock_fn': self._clock_fn,
             }
             if retry_headers:
                 call_kwargs['retry_headers'] = retry_headers
