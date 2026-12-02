@@ -41,7 +41,7 @@ setup(
     extras_require={
         'test': tests_require
     },
-    description='RudderStack is an open-source Segment alternative written in Go, built for the enterprise.',
+    description='Python SDK for RudderStack, the warehouse-native customer data platform. MIT licensed.',
     long_description=long_description,
     long_description_content_type='text/markdown',
     classifiers=[
