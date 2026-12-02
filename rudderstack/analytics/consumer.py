@@ -3,6 +3,7 @@ import logging
 from queue import Empty
 from threading import Event, Thread
 import time
+from urllib.parse import urlsplit, urlunsplit
 
 from rudderstack.analytics.request import (
     DEFAULT_HOST,
@@ -24,6 +25,26 @@ from rudderstack.analytics.utils import remove_trailing_slash
 # lower to leave space for extra data that will be added later, eg. "sentAt".
 MAX_MSG_SIZE = 4 << 10 << 10  # 4 mb
 BATCH_SIZE_LIMIT = 4 << 10 << 10  # 4 mb
+
+
+def _cooldown_scope_url(host):
+    """Return the data plane URL that identifies a rate-limit cooldown scope.
+
+    URL schemes and hostnames are case-insensitive, so the key uses lowercase
+    for both. The path stays case-sensitive.
+    """
+    url = remove_trailing_slash(host or DEFAULT_HOST)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    if not parts.netloc:
+        return url
+    userinfo, separator, host_and_port = parts.netloc.rpartition('@')
+    netloc = userinfo + separator + host_and_port.lower()
+    return urlunsplit(
+        (parts.scheme.lower(), netloc, parts.path, parts.query, parts.fragment)
+    )
 
 
 class Consumer(Thread):
@@ -77,7 +98,7 @@ class Consumer(Thread):
             else CooldownRegistry()
         )
         self._scope_key = (
-            remove_trailing_slash(self.host or DEFAULT_HOST),
+            _cooldown_scope_url(self.host),
             self.write_key,
         )
         self._clock_fn = clock_fn

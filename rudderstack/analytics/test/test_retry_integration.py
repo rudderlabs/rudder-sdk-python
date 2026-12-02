@@ -735,16 +735,17 @@ def test_queued_429_cooldown_is_shared_across_clients_and_isolated_by_key():
     ]
     retry_cfg = RetryConfig(max_retries=2, base_delay=0.01, jitter_ratio=0.0)
     with fake_dataplane(steps) as (url, recorded):
+        # Hostnames are case-insensitive, so both clients share one scope.
         client_a = Client(
             'wk-shared-proc',
-            host=url,
+            host=url.replace('127.0.0.1', 'localhost'),
             upload_size=1,
             upload_interval=0.01,
             retry_config=retry_cfg,
         )
         client_b = Client(
             'wk-shared-proc',
-            host=url + '/',
+            host=url.replace('127.0.0.1', 'LOCALHOST') + '/',
             upload_size=1,
             upload_interval=0.01,
             retry_config=retry_cfg,

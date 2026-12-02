@@ -20,6 +20,17 @@ TEST_DATA_PLANE_URL = 'https://example.test'
 
 class TestConsumer(unittest.TestCase):
 
+    def test_cooldown_scope_ignores_scheme_and_hostname_case(self):
+        def scope(host, write_key=TEST_WRITE_KEY):
+            return Consumer(Queue(), write_key, host=host)._scope_key
+
+        base = scope('https://dp.example.test/Data-Plane')
+        self.assertEqual(base, scope('HTTPS://DP.Example.TEST/Data-Plane/'))
+        self.assertNotEqual(base, scope('https://dp.example.test/data-plane'))
+        self.assertNotEqual(base, scope('https://dp.example.test:8443/Data-Plane'))
+        self.assertNotEqual(base, scope('https://dp.example.test/Data-Plane', 'other-key'))
+        self.assertEqual(scope(None), scope('HTTPS://Hosted.RudderLabs.com/'))
+
     def test_next(self):
         q = Queue()
         consumer = Consumer(q, '')
