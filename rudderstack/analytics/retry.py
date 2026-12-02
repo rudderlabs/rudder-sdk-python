@@ -332,6 +332,13 @@ class CooldownRegistry:
                 return 0.0
             return until - now
 
+    def clear(self):
+        with self._lock:
+            self._until_by_scope.clear()
+
+
+SHARED_COOLDOWN_REGISTRY = CooldownRegistry()
+
 
 class APIError(Exception):
     """HTTP error response returned by the RudderStack data plane."""

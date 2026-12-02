@@ -711,3 +711,79 @@ def test_slow_response_headers_exceeding_budget_fail_with_client_timeout():
         assert ok is True
 
     assert len(accepted) == 2
+
+
+def test_queued_429_cooldown_is_shared_across_clients_and_isolated_by_key():
+    first_429_sent = Event()
+
+    def send_429_and_signal(handler):
+        payload = json.dumps(
+            {'code': 'rate_limited', 'message': 'Too Many Requests'}
+        ).encode('utf-8')
+        handler.send_response(429)
+        handler.send_header('Content-Type', 'application/json')
+        handler.send_header('Retry-After', '2')
+        handler.end_headers()
+        handler.wfile.write(payload)
+        first_429_sent.set()
+
+    steps = [
+        send_429_and_signal,
+        (200, {}, {'ok': True}),
+        (200, {}, {'ok': True}),
+        (200, {}, {'ok': True}),
+    ]
+    retry_cfg = RetryConfig(max_retries=2, base_delay=0.01, jitter_ratio=0.0)
+    with fake_dataplane(steps) as (url, recorded):
+        client_a = Client(
+            'wk-shared-proc',
+            host=url,
+            upload_size=1,
+            upload_interval=0.01,
+            retry_config=retry_cfg,
+        )
+        client_b = Client(
+            'wk-shared-proc',
+            host=url + '/',
+            upload_size=1,
+            upload_interval=0.01,
+            retry_config=retry_cfg,
+        )
+        client_other = Client(
+            'wk-other-proc',
+            host=url,
+            upload_size=1,
+            upload_interval=0.01,
+            retry_config=retry_cfg,
+        )
+        try:
+            client_a.track('user-1', 'From Client A', message_id='msg-a')
+            assert first_429_sent.wait(timeout=2.0)
+            time.sleep(0.02)
+
+            client_b.track('user-1', 'From Client B', message_id='msg-b')
+            client_other.track('user-1', 'From Other Key', message_id='msg-other')
+
+            client_other.flush()
+            client_a.flush()
+            client_b.flush()
+        finally:
+            client_other.shutdown()
+            client_a.shutdown()
+            client_b.shutdown()
+
+    first_429_time = recorded[0]['time']
+    by_msg_id = {}
+    for entry in recorded:
+        msg_id = entry['body']['batch'][0]['messageId']
+        by_msg_id.setdefault(msg_id, []).append(entry)
+
+    assert len(by_msg_id['msg-other']) == 1
+    assert (by_msg_id['msg-other'][0]['time'] - first_429_time) < 0.5
+
+    assert len(by_msg_id['msg-b']) == 1
+    assert HEADER_RETRY_ATTEMPT not in by_msg_id['msg-b'][0]['headers']
+    assert (by_msg_id['msg-b'][0]['time'] - first_429_time) >= 1.9
+
+    assert len(by_msg_id['msg-a']) == 2
+    assert by_msg_id['msg-a'][1]['headers'][HEADER_RETRY_ATTEMPT] == '1'

@@ -3,6 +3,15 @@ from unittest import mock
 
 import pytest
 
+from rudderstack.analytics.retry import SHARED_COOLDOWN_REGISTRY
+
+
+@pytest.fixture(autouse=True)
+def reset_shared_cooldown_registry():
+    SHARED_COOLDOWN_REGISTRY.clear()
+    yield
+    SHARED_COOLDOWN_REGISTRY.clear()
+
 
 @pytest.fixture
 def wire():

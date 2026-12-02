@@ -11,11 +11,11 @@ from rudderstack.analytics.utils import guess_timezone, clean
 from rudderstack.analytics.consumer import Consumer, MAX_MSG_SIZE
 from rudderstack.analytics.request import post, DatetimeSerializer
 from rudderstack.analytics.retry import (
-    CooldownRegistry,
     DEFAULT_MAX_RETRIES,
     PROFILE_QUEUED,
     PROFILE_SYNC_NO_QUEUE,
     RetryConfig,
+    SHARED_COOLDOWN_REGISTRY,
     execute_with_retry,
 )
 from rudderstack.analytics.version import VERSION
@@ -116,7 +116,7 @@ class Client(object):
             self._cooldown_registry = None
         else:
             self.consumers = []
-            self._cooldown_registry = CooldownRegistry()
+            self._cooldown_registry = SHARED_COOLDOWN_REGISTRY
             # On program exit, allow the consumer thread to exit cleanly.
             # This prevents exceptions and a messy shutdown when the
             # interpreter is destroyed before the daemon thread finishes
