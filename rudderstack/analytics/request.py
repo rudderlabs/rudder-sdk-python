@@ -5,7 +5,6 @@ import logging
 import json
 import base64
 import re
-from dateutil.tz import tzutc
 from requests.auth import HTTPBasicAuth
 from requests import RequestException, sessions
 
@@ -17,10 +16,12 @@ _session = sessions.Session()
 
 def post(write_key, host=None, gzip=True, timeout=15, proxies=None, **kwargs):
     """Post the `kwargs` to the API"""
+    if not isinstance(host, str) or not host.strip():
+        raise ValueError('host (data plane URL) must be a non-empty string')
     log = logging.getLogger('rudderstack')
     body = kwargs
-    body["sentAt"] = datetime.now(timezone.utc).replace(tzinfo=tzutc()).isoformat()
-    url = remove_trailing_slash(host or 'https://api.rudderstack.com') + '/v1/batch'
+    body["sentAt"] = datetime.now(timezone.utc).isoformat()
+    url = remove_trailing_slash(host.strip()) + '/v1/batch'
     auth = HTTPBasicAuth(write_key, '')
     data = json.dumps(body, cls=DatetimeSerializer)
     log.debug('making request: %s', data)

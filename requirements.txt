@@ -12,8 +12,6 @@ charset-normalizer==3.3.2
     # via requests
 coverage==7.16.2
     # via -r requirements.in
-deprecation==2.1.0
-    # via -r requirements.in
 flake8==7.4.1
     # via -r requirements.in
 idna==3.20
@@ -29,7 +27,6 @@ mock==5.1.0
 packaging==24.1
     # via
     #   -r requirements.in
-    #   deprecation
     #   pytest
 pluggy==1.7.0
     # via pytest
@@ -41,15 +38,9 @@ pygments==2.21.0
     # via pytest
 pytest==9.0.3
     # via -r requirements.in
-python-dateutil==2.9.0
-    # via -r requirements.in
-python-dotenv==1.2.3
-    # via -r requirements.in
 pyyaml==6.0.3
     # via -r requirements.in
 requests==2.33.0
     # via -r requirements.in
-six==1.16.0
-    # via python-dateutil
 urllib3==2.8.0
     # via requests

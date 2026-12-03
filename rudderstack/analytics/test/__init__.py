@@ -43,11 +43,11 @@ class TestInit(unittest.TestCase):
         analytics.flush()
         self.assertFalse(analytics.default_client.gzip)
 
-    def test_host(self):
+    def test_dataPlaneUrl(self):
         self.assertIsNone(analytics.default_client)
-        analytics.host = 'https://test-host/v1/batch'
+        analytics.dataPlaneUrl = 'https://test-host'
         analytics.flush()
-        self.assertEqual(analytics.default_client.host, 'https://test-host/v1/batch')
+        self.assertEqual(analytics.default_client.host, 'https://test-host')
 
     def test_max_queue_size(self):
         self.assertIsNone(analytics.default_client)
@@ -57,7 +57,7 @@ class TestInit(unittest.TestCase):
 
     def test_max_retries(self):
         self.assertIsNone(analytics.default_client)
-        client = Client('testsecret', max_retries=42)
+        client = Client('testsecret', host='https://example.test', max_retries=42)
         for consumer in client.consumers:
             self.assertEqual(consumer.retries, 42)
 
@@ -79,4 +79,5 @@ class TestInit(unittest.TestCase):
 
     def setUp(self):
         analytics.write_key = 'test-init'
+        analytics.dataPlaneUrl = 'https://example.test'
         analytics.default_client = None

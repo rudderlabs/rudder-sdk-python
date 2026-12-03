@@ -64,7 +64,7 @@ def test_conformance(fixture, wire, caplog):
         options.update({'before_enqueue': 42} if fixture_id == 'invalid_hook_config'
                        else {'before_enqueue_on_error': 'retry'})
         with pytest.raises(AssertionError):
-            Client('test-key', sync_mode=True, **options)
+            Client('test-key', host='https://example.test', sync_mode=True, **options)
         wire.assert_not_called()
         return
     configured_hook = None if fixture_id == 'no_hook_unchanged' else hook

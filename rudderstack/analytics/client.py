@@ -6,9 +6,6 @@ import atexit
 import copy
 import json
 
-from dateutil.tz import tzutc
-from rudderstack.analytics.get_env import TEST_DATA_PLANE_URL
-
 from rudderstack.analytics.utils import guess_timezone, clean
 from rudderstack.analytics.consumer import Consumer, MAX_MSG_SIZE
 from rudderstack.analytics.request import post, DatetimeSerializer
@@ -24,7 +21,7 @@ BEFORE_ENQUEUE_ON_ERROR = ('send', 'drop')
 class Client(object):
     class DefaultConfig(object):
         write_key = None
-        host = TEST_DATA_PLANE_URL
+        host = None
         on_error = None
         debug = False
         send = True
@@ -64,7 +61,12 @@ class Client(object):
         The hook runs once on the calling thread before queueing or sending.
         A dropped event returns (True, None); hook errors never call on_error.
         """
-        require('write_key', write_key, str)
+        if not isinstance(write_key, str) or not write_key.strip():
+            raise AssertionError('write_key must be a non-empty string')
+        if not isinstance(host, str) or not host.strip():
+            raise AssertionError(
+                'host (data plane URL) must be a non-empty string'
+            )
         if before_enqueue is not None and not callable(before_enqueue):
             raise AssertionError('before_enqueue must be callable or None')
         if before_enqueue_on_error not in BEFORE_ENQUEUE_ON_ERROR:
@@ -78,7 +80,7 @@ class Client(object):
         self.debug = debug
         self.send = send
         self.sync_mode = sync_mode
-        self.host = host
+        self.host = host.strip()
         self.gzip = gzip
         self.timeout = timeout
         self.proxies = proxies
@@ -102,7 +104,7 @@ class Client(object):
                 atexit.register(self.join)
             for _ in range(thread):
                 consumer = Consumer(
-                    self.queue, write_key, host=host, on_error=on_error,
+                    self.queue, write_key, host=self.host, on_error=on_error,
                     upload_size=upload_size, upload_interval=upload_interval,
                     gzip=gzip, retries=max_retries, timeout=timeout,
                     proxies=proxies,
@@ -303,7 +305,7 @@ class Client(object):
         """Push a new `msg` onto the queue, return `(success, msg)`"""
         timestamp = msg['timestamp']
         if timestamp is None:
-            timestamp = datetime.now(timezone.utc).replace(tzinfo=tzutc())
+            timestamp = datetime.now(timezone.utc)
         message_id = msg.get('messageId')
         if message_id is None:
             message_id = uuid4()

@@ -30,7 +30,7 @@ class TestRequestOptions(unittest.TestCase):
             ('socks5://proxy.example:1080', 'socks5://proxy.example:1080'),
         ):
             with self.subTest(proxy=value):
-                post('test-key', proxies=value, batch=[])
+                post('test-key', host='https://example.test', proxies=value, batch=[])
                 self.assertEqual(self.session_post.call_args.kwargs['proxies'],
                                  {'http': expected, 'https': expected})
 
@@ -38,24 +38,33 @@ class TestRequestOptions(unittest.TestCase):
         proxies = {'http': 'http://proxy.example:8080',
                    'https': 'http://secure-proxy.example:8080'}
         original = proxies.copy()
-        post('test-key', proxies=proxies, batch=[])
+        post('test-key', host='https://example.test', proxies=proxies, batch=[])
         self.assertIs(self.session_post.call_args.kwargs['proxies'], proxies)
         self.assertEqual(proxies, original)
 
     def test_empty_proxy_configuration_is_omitted(self):
         for proxies in (None, '', {}):
             with self.subTest(proxies=proxies):
-                post('test-key', proxies=proxies, batch=[])
+                post('test-key', host='https://example.test', proxies=proxies, batch=[])
                 self.assertNotIn('proxies', self.session_post.call_args.kwargs)
 
+    def test_post_requires_non_empty_host(self):
+        pattern = r'^host \(data plane URL\) must be a non-empty string$'
+        for bad_host in (None, '', '   ', 123):
+            with self.subTest(host=bad_host):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    post('test-key', host=bad_host, batch=[])
+
     def test_default_and_custom_timeouts(self):
-        post('test-key', batch=[])
+        post('test-key', host='https://example.test/', batch=[])
+        self.assertEqual(self.session_post.call_args.args[0],
+                         'https://example.test/v1/batch')
         self.assertEqual(self.session_post.call_args.kwargs['timeout'], 15)
-        post('test-key', timeout=7.5, batch=[])
+        post('test-key', host='https://example.test', timeout=7.5, batch=[])
         self.assertEqual(self.session_post.call_args.kwargs['timeout'], 7.5)
 
     def test_sync_client_forwards_legacy_proxy_and_timeout(self):
-        client = Client('test-key', sync_mode=True,
+        client = Client('test-key', host='https://example.test', sync_mode=True,
                         proxies='proxy.example:8080', timeout=7.5)
         success, message = client.track('user-id', 'test event')
         self.assertIs(success, True)
@@ -66,7 +75,8 @@ class TestRequestOptions(unittest.TestCase):
         self.assertEqual(self.session_post.call_args.kwargs['timeout'], 7.5)
 
     def test_consumer_forwards_legacy_proxy_and_timeout(self):
-        consumer = Consumer(None, 'test-key', proxies='proxy.example:8080',
+        consumer = Consumer(None, 'test-key', host='https://example.test',
+                            proxies='proxy.example:8080',
                             timeout=7.5, retries=0)
         consumer.request([{'type': 'track', 'event': 'test event'}])
         self.assertEqual(self.session_post.call_args.kwargs['proxies'],

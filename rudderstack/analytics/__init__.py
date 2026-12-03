@@ -1,39 +1,13 @@
-
-import warnings
+import sys
+import types
 from rudderstack.analytics.version import VERSION
 from rudderstack.analytics.client import Client
-import deprecation
+
 __version__ = VERSION
 
 """Settings."""
 write_key = Client.DefaultConfig.write_key
-
-@property
-@deprecation.deprecated(deprecated_in="2.0",
-                        current_version=__version__,
-                        details="Use the dataPlaneUrl property instead")
-def host(self):
-    warnings.warn('The use of host is deprecated. Use dataPlaneUrl instead', DeprecationWarning)
-    return host
-
-@host.setter
-@deprecation.deprecated(deprecated_in="2.0",
-                        current_version=__version__,
-                        details="Use the dataPlaneUrl property instead")
-def host(self, value: str):
-    warnings.warn('The use of host is deprecated. Use dataPlaneUrl instead', DeprecationWarning)
-    self.host = value
-    
-host = Client.DefaultConfig.host
-
-@property
-def dataPlaneUrl(self):
-    return dataPlaneUrl
-
-@dataPlaneUrl.setter
-def dataPlaneUrl(self, value: str):
-     self.host = value   
-
+dataPlaneUrl = Client.DefaultConfig.host
 on_error = Client.DefaultConfig.on_error
 debug = Client.DefaultConfig.debug
 send = Client.DefaultConfig.send
@@ -101,12 +75,7 @@ def _proxy(method, *args, **kwargs):
     """Create an analytics client if one doesn't exist and send to it."""
     global default_client
     if not default_client:
-        if isinstance(dataPlaneUrl,str) and dataPlaneUrl != "":
-            finalDataplaneUrl = dataPlaneUrl
-        else:
-            finalDataplaneUrl = host    
-        
-        default_client = Client(write_key, host=finalDataplaneUrl, debug=debug,
+        default_client = Client(write_key, host=dataPlaneUrl, debug=debug,
                                 max_queue_size=max_queue_size,
                                 send=send, on_error=on_error,
                                 gzip=gzip, max_retries=max_retries,
@@ -119,3 +88,26 @@ def _proxy(method, *args, **kwargs):
 
     fn = getattr(default_client, method)
     return fn(*args, **kwargs)
+
+
+class _AnalyticsModule(types.ModuleType):
+    def __getattr__(self, name):
+        if name == 'host':
+            raise AttributeError(
+                "module 'rudderstack.analytics' has no attribute 'host'; "
+                "use 'dataPlaneUrl' instead"
+            )
+        raise AttributeError(
+            f"module {self.__name__!r} has no attribute {name!r}"
+        )
+
+    def __setattr__(self, name, value):
+        if name == 'host':
+            raise AttributeError(
+                "module 'rudderstack.analytics' has no attribute 'host'; "
+                "use 'dataPlaneUrl' instead"
+            )
+        super().__setattr__(name, value)
+
+
+sys.modules[__name__].__class__ = _AnalyticsModule
