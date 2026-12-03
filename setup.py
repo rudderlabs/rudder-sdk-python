@@ -13,7 +13,6 @@ install_requires = [
     "requests>=2.32.4,<3.0",
     # Require the patched IDNA release on every supported Python version.
     "idna>=3.15,<4.0",
-    "backoff>=2.2.1,<3.0",
 ]
 
 tests_require = [

@@ -6,8 +6,15 @@ from unittest import mock
 import json
 import requests
 
+from rudderstack.analytics.client import Client
 from rudderstack.analytics.request import (
-    APIError, DatetimeSerializer, _gzip_json, post)
+    APIError,
+    DatetimeSerializer,
+    _extract_read_timeout,
+    _gzip_json,
+    post,
+)
+from rudderstack.analytics.retry import RetryConfig
 from rudderstack.analytics.test.test_constants import TEST_PROXY
 
 
@@ -188,3 +195,87 @@ class TestRequests(unittest.TestCase):
         _, kwargs = session_post.call_args
         self.assertEqual(kwargs['proxies'], TEST_PROXY)
         self.assertEqual(kwargs['timeout'], 7.5)
+
+    def test_extract_read_timeout_variants(self):
+        self.assertEqual(_extract_read_timeout(5), 5.0)
+        self.assertEqual(_extract_read_timeout((2.0, 3.5)), 3.5)
+        self.assertIsNone(_extract_read_timeout((2.0, None)))
+        self.assertIsNone(_extract_read_timeout(None))
+        self.assertIsNone(_extract_read_timeout(True))
+
+    @mock.patch('rudderstack.analytics.request._session.post')
+    def test_expired_body_deadline_closes_stream_and_preserves_headers(
+        self, session_post
+    ):
+        res = requests.Response()
+        res.status_code = 429
+        res.headers['Retry-After'] = '9'
+        res._content = False
+        raw = mock.Mock(closed=False, length_remaining=50)
+        conn = mock.Mock(sock=None)
+        raw._connection = conn
+        raw._fp = None
+        res.raw = raw
+        session_post.return_value = res
+
+        ticks = iter([9.5, 10.0, 10.0, 10.0])
+        with self.assertRaises(APIError) as raised:
+            post(
+                TEST_WRITE_KEY,
+                host=TEST_DATA_PLANE_URL,
+                batch=[],
+                deadline=10.0,
+                clock_fn=lambda: next(ticks, 10.0),
+            )
+
+        self.assertEqual(raised.exception.status, 429)
+        self.assertEqual(raised.exception.retry_after, 9.0)
+        self.assertEqual(raised.exception.code, 'unknown')
+        raw.read1.assert_not_called()
+        raw.close.assert_called()
+        conn.close.assert_called_once()
+
+    @mock.patch('rudderstack.analytics.request._session.post')
+    def test_unexpected_body_stream_error_preserves_200_without_retry(
+        self, session_post
+    ):
+        def make_broken_200(*_args, **_kwargs):
+            res = requests.Response()
+            res.status_code = 200
+            res._content = False
+            raw = mock.Mock(closed=False, length_remaining=10)
+            raw.stream.side_effect = AttributeError('missing read1')
+            conn = mock.Mock(sock=None)
+            raw._connection = conn
+            raw._fp = None
+            res.raw = raw
+            return res
+
+        session_post.side_effect = make_broken_200
+        client = Client(
+            TEST_WRITE_KEY,
+            host=TEST_DATA_PLANE_URL,
+            sync_mode=True,
+            retry_config=RetryConfig(
+                max_retries=3, base_delay=0.01, jitter_ratio=0.0
+            ),
+        )
+        ok, msg = client.track('user-1', 'Accepted Once')
+
+        self.assertTrue(ok)
+        self.assertEqual(msg['event'], 'Accepted Once')
+        self.assertEqual(session_post.call_count, 1)
+
+    @mock.patch('rudderstack.analytics.request._session.post')
+    def test_expired_request_deadline_fails_before_session_post(
+        self, session_post
+    ):
+        with self.assertRaises(requests.ReadTimeout):
+            post(
+                TEST_WRITE_KEY,
+                host=TEST_DATA_PLANE_URL,
+                batch=[],
+                deadline=5.0,
+                clock_fn=lambda: 5.0,
+            )
+        session_post.assert_not_called()
