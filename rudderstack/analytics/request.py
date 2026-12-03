@@ -11,16 +11,17 @@ from requests import RequestException, sessions
 from rudderstack.analytics.version import VERSION
 from rudderstack.analytics.utils import remove_trailing_slash
 
-DEFAULT_HOST = 'https://hosted.rudderlabs.com'
 _session = sessions.Session()
 
 
 def post(write_key, host=None, gzip=True, timeout=15, proxies=None, **kwargs):
     """Post the `kwargs` to the API"""
+    if not isinstance(host, str) or not host.strip():
+        raise ValueError('host must be a non-empty string')
     log = logging.getLogger('rudderstack')
     body = kwargs
     body["sentAt"] = datetime.now(timezone.utc).isoformat()
-    url = remove_trailing_slash(host or DEFAULT_HOST) + '/v1/batch'
+    url = remove_trailing_slash(host.strip()) + '/v1/batch'
     auth = HTTPBasicAuth(write_key, '')
     data = json.dumps(body, cls=DatetimeSerializer)
     log.debug('making request: %s', data)

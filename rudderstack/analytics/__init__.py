@@ -2,7 +2,6 @@ import sys
 import types
 from rudderstack.analytics.version import VERSION
 from rudderstack.analytics.client import Client
-from rudderstack.analytics.request import DEFAULT_HOST
 
 __version__ = VERSION
 
@@ -76,13 +75,7 @@ def _proxy(method, *args, **kwargs):
     """Create an analytics client if one doesn't exist and send to it."""
     global default_client
     if not default_client:
-        final_data_plane_url = (
-            dataPlaneUrl
-            if isinstance(dataPlaneUrl, str) and dataPlaneUrl != ""
-            else DEFAULT_HOST
-        )
-
-        default_client = Client(write_key, host=final_data_plane_url, debug=debug,
+        default_client = Client(write_key, host=dataPlaneUrl, debug=debug,
                                 max_queue_size=max_queue_size,
                                 send=send, on_error=on_error,
                                 gzip=gzip, max_retries=max_retries,

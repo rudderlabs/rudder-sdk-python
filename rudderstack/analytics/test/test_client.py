@@ -10,6 +10,7 @@ from rudderstack.analytics.request import APIError
 
 
 TEST_WRITE_KEY = 'test-write-key'
+TEST_DATA_PLANE_URL = 'https://example.test'
 
 
 class TestClient(unittest.TestCase):
@@ -25,14 +26,21 @@ class TestClient(unittest.TestCase):
         self.addCleanup(post_patcher.stop)
         self.client = self.make_client(on_error=self.fail)
 
-    def make_client(self, write_key=TEST_WRITE_KEY, **kwargs):
-        client = Client(write_key, **kwargs)
+    def make_client(self, write_key=TEST_WRITE_KEY, host=TEST_DATA_PLANE_URL, **kwargs):
+        client = Client(write_key, host=host, **kwargs)
         if client.consumers is not None:
             self.addCleanup(client.shutdown)
         return client
 
     def test_requires_write_key(self):
         self.assertRaises(AssertionError, Client)
+
+    def test_requires_host(self):
+        for bad_host in (None, '', '   ', 123):
+            with self.subTest(host=bad_host):
+                self.assertRaises(AssertionError, Client, TEST_WRITE_KEY, host=bad_host)
+                self.assertRaises(AssertionError, Client, TEST_WRITE_KEY, host=bad_host, send=False)
+        self.assertRaises(AssertionError, Client, TEST_WRITE_KEY)
 
     def test_empty_flush(self):
         self.client.flush()
@@ -273,7 +281,7 @@ class TestClient(unittest.TestCase):
             self.assertFalse(consumer.is_alive())
 
     def test_synchronous(self):
-        client = Client(TEST_WRITE_KEY, sync_mode=True)
+        client = Client(TEST_WRITE_KEY, host=TEST_DATA_PLANE_URL, sync_mode=True)
 
         with mock.patch('rudderstack.analytics.client.post') as post:
             success, _ = client.identify('userId')
@@ -293,11 +301,11 @@ class TestClient(unittest.TestCase):
         self.assertIsNone(raised.exception.request)
 
     def test_sync_shutdown(self):
-        client = Client(TEST_WRITE_KEY, sync_mode=True)
+        client = Client(TEST_WRITE_KEY, host=TEST_DATA_PLANE_URL, sync_mode=True)
         self.assertIsNone(client.shutdown())
 
     def test_overflow(self):
-        client = Client(TEST_WRITE_KEY, max_queue_size=1)
+        client = Client(TEST_WRITE_KEY, host=TEST_DATA_PLANE_URL, max_queue_size=1)
         # Ensure consumer thread is no longer uploading
         client.join()
 

@@ -307,7 +307,7 @@ def test_once_across_retries(wire):
 def test_option_validation():
     for options in ({'before_enqueue': 42}, {'before_enqueue_on_error': 'retry'}):
         with pytest.raises(AssertionError):
-            Client('test-key', sync_mode=True, **options)
+            Client('test-key', host='https://example.test', sync_mode=True, **options)
 
 
 def test_without_hook_unchanged(wire, caplog):

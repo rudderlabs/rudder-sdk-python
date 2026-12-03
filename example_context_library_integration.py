@@ -6,7 +6,7 @@ logging.basicConfig()
 logging.getLogger('rudderstack').setLevel('DEBUG')
 
 analytics.write_key = os.getenv('TEST_WRITE_KEY')
-analytics.dataPlaneUrl = os.getenv('TEST_DATA_PLANE_URL', analytics.dataPlaneUrl)
+analytics.dataPlaneUrl = os.getenv('TEST_DATA_PLANE_URL')
 analytics.debug = True
 properties = {
   "library": {

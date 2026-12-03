@@ -57,7 +57,7 @@ class TestInit(unittest.TestCase):
 
     def test_max_retries(self):
         self.assertIsNone(analytics.default_client)
-        client = Client('testsecret', max_retries=42)
+        client = Client('testsecret', host='https://example.test', max_retries=42)
         for consumer in client.consumers:
             self.assertEqual(consumer.retries, 42)
 
@@ -79,4 +79,5 @@ class TestInit(unittest.TestCase):
 
     def setUp(self):
         analytics.write_key = 'test-init'
+        analytics.dataPlaneUrl = 'https://example.test'
         analytics.default_client = None

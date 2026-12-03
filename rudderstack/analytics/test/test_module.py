@@ -7,11 +7,11 @@ from pathlib import Path
 from unittest import mock
 
 import rudderstack.analytics as analytics
-from rudderstack.analytics.request import DEFAULT_HOST
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 TEST_WRITE_KEY = 'test-write-key'
+TEST_DATA_PLANE_URL = 'https://example.test'
 
 
 class TestModule(unittest.TestCase):
@@ -29,21 +29,18 @@ class TestModule(unittest.TestCase):
 
     def test_no_write_key(self):
         with mock.patch.object(analytics, 'default_client', None), \
-                mock.patch.object(analytics, 'write_key', None):
+                mock.patch.object(analytics, 'write_key', None), \
+                mock.patch.object(analytics, 'dataPlaneUrl', TEST_DATA_PLANE_URL):
             self.assertRaises(AssertionError, analytics.track)
 
-    def test_default_data_plane_url_is_forwarded_to_client(self):
-        created_client = mock.Mock()
-        with mock.patch.object(analytics, 'default_client', None), \
-                mock.patch.object(analytics, 'write_key', TEST_WRITE_KEY), \
-                mock.patch.object(analytics, 'dataPlaneUrl', None), \
-                mock.patch.object(analytics, 'Client',
-                                  return_value=created_client) as client_class:
-            analytics.track('userId', 'python module event')
-
-        self.assertEqual(client_class.call_args.kwargs['host'], DEFAULT_HOST)
-        created_client.track.assert_called_once_with(
-            'userId', 'python module event')
+    def test_requires_data_plane_url(self):
+        for bad_url in (None, '', '   '):
+            with self.subTest(dataPlaneUrl=bad_url), \
+                    mock.patch.object(analytics, 'default_client', None), \
+                    mock.patch.object(analytics, 'write_key', TEST_WRITE_KEY), \
+                    mock.patch.object(analytics, 'dataPlaneUrl', bad_url):
+                self.assertRaises(
+                    AssertionError, analytics.track, 'userId', 'python module event')
 
     def test_custom_data_plane_url_is_forwarded_to_client(self):
         created_client = mock.Mock()
@@ -83,10 +80,11 @@ class TestModule(unittest.TestCase):
                 'import json, os\n'
                 'import rudderstack.analytics as analytics\n'
                 'from rudderstack.analytics.client import Client\n'
-                'client = Client("test-key", send=False)\n'
+                'client = Client("test-key", host="https://example.test", send=False)\n'
                 'print(json.dumps({\n'
                 '    "sentinel": os.environ.get("RUDDER_DOTENV_SENTINEL"),\n'
                 '    "module_url": analytics.dataPlaneUrl,\n'
+                '    "default_host": Client.DefaultConfig.host,\n'
                 '    "client_host": client.host,\n'
                 '}))\n'
             )
@@ -102,8 +100,9 @@ class TestModule(unittest.TestCase):
             import json
             payload = json.loads(result.stdout)
             self.assertIsNone(payload['sentinel'])
-            self.assertEqual(payload['module_url'], DEFAULT_HOST)
-            self.assertEqual(payload['client_host'], DEFAULT_HOST)
+            self.assertIsNone(payload['module_url'])
+            self.assertIsNone(payload['default_host'])
+            self.assertEqual(payload['client_host'], 'https://example.test')
 
     def test_module_applies_consumer_settings(self):
         proxies = {'https': 'http://proxy.example:8080'}
@@ -111,6 +110,7 @@ class TestModule(unittest.TestCase):
             analytics,
             default_client=None,
             write_key=TEST_WRITE_KEY,
+            dataPlaneUrl=TEST_DATA_PLANE_URL,
             send=False,
             upload_size=8,
             upload_interval=0.1,
