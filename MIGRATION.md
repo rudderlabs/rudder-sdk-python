@@ -65,7 +65,7 @@ In `2.x`, importing `rudderstack.analytics` imported `get_env.py`, which called 
 In `3.0`:
 - `rudderstack/analytics/get_env.py` is removed; importing the SDK has no `.env` or `os.environ` side effects.
 - `TEST_DATA_PLANE_URL` is no longer read automatically.
-- There is no default data plane URL (`DEFAULT_HOST` has been removed). You must pass a non-empty string via `analytics.dataPlaneUrl` (for module calls) or `host` (for `Client` and `post`); omitting or passing an empty value raises `AssertionError` in `Client` / module calls (even with `send=False`) and `ValueError` in `post()`.
+- There is no default data plane URL (`DEFAULT_HOST` has been removed). You must pass non-empty strings for `write_key` and for `analytics.dataPlaneUrl` (module calls) or `host` (`Client` and `post`); omitting or passing an empty/whitespace value raises `AssertionError` in `Client` / module calls (even with `send=False`) and `ValueError` for `host` in `post()`.
 
 ### Before (2.x)
 
