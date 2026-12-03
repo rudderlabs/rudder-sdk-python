@@ -6,7 +6,7 @@ This guide covers every breaking change in `rudder-sdk-python` `3.0.0` and shows
 
 1. **Minimum Python version**: Python `>= 3.11` is required (Python `3.8`, `3.9`, and `3.10` are no longer supported).
 2. **Module API return values**: Module-level event functions (`track`, `identify`, `group`, `alias`, `page`, `screen`) now return `(success, message)` instead of `None`.
-3. **Import-time side effects and default data plane URL**: Importing `rudderstack.analytics` no longer loads `.env` files into `os.environ` or reads `TEST_DATA_PLANE_URL`. The default data plane URL is now `https://hosted.rudderlabs.com`.
+3. **Import-time side effects and required data plane URL**: Importing `rudderstack.analytics` no longer loads `.env` files into `os.environ` or reads `TEST_DATA_PLANE_URL`. There is no default data plane URL; `analytics.dataPlaneUrl` (for module calls) and `host` (for `Client` and `post`) are now required non-empty strings.
 4. **Removed `analytics.host` module attribute**: Reading or setting `analytics.host` raises `AttributeError`; use `analytics.dataPlaneUrl`.
 5. **Shared HTTP retry contract**: Default `max_retries` changes from `10` to `3`, retry parameters are clamped via `RetryConfig`, `Retry-After` and write-key `429` cooldowns are enforced, `Rsa-*` retry headers are sent on retries, and `sync_mode=True` performs bounded retries and raises `RetryableLaterError` / `RetryExhaustedError`.
 6. **Delivery client model**: `Client` (queued by default) and `sync_mode=True` remain the supported Python delivery interfaces; no separate `SyncClient` class is added in `3.0`.
@@ -65,7 +65,7 @@ In `2.x`, importing `rudderstack.analytics` imported `get_env.py`, which called 
 In `3.0`:
 - `rudderstack/analytics/get_env.py` is removed; importing the SDK has no `.env` or `os.environ` side effects.
 - `TEST_DATA_PLANE_URL` is no longer read automatically.
-- The default data plane URL across `analytics.dataPlaneUrl` and `Client(..., host=...)` is `https://hosted.rudderlabs.com`.
+- There is no default data plane URL (`DEFAULT_HOST` has been removed). You must pass a non-empty string via `analytics.dataPlaneUrl` (for module calls) or `host` (for `Client` and `post`); omitting or passing an empty value raises `AssertionError` in `Client` / module calls (even with `send=False`) and `ValueError` in `post()`.
 
 ### Before (2.x)
 
@@ -86,19 +86,16 @@ import rudderstack.analytics as analytics
 load_dotenv()
 
 analytics.write_key = os.environ['RUDDERSTACK_WRITE_KEY']
-analytics.dataPlaneUrl = os.environ.get(
-    'RUDDERSTACK_DATA_PLANE_URL',
-    'https://hosted.rudderlabs.com',
-)
+analytics.dataPlaneUrl = os.environ['RUDDERSTACK_DATA_PLANE_URL']
 ```
 
 ---
 
 ## 4. Replace `analytics.host` with `analytics.dataPlaneUrl`
 
-The deprecated module-level `analytics.host` attribute has been removed. To prevent `2.x` callers from silently assigning an ignored module attribute and sending events to the default host, both reading and setting `analytics.host` raise `AttributeError` in `3.0`.
+The deprecated module-level `analytics.host` attribute has been removed. To prevent `2.x` callers from silently assigning an ignored module attribute, both reading and setting `analytics.host` raise `AttributeError` in `3.0`.
 
-> Note: On explicit `Client` instances, the constructor parameter `Client(write_key, host='https://...')` remains supported and unchanged.
+> Note: On explicit `Client` instances, the constructor parameter `Client(write_key, host='https://...')` remains supported and `host` is now required.
 
 ### Before (2.x)
 

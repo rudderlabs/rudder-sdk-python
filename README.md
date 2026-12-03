@@ -36,13 +36,13 @@ Configure the module-level settings before making your first SDK call:
 import rudderstack.analytics as analytics
 
 analytics.write_key = 'YOUR_SOURCE_WRITE_KEY'
-analytics.dataPlaneUrl = 'https://YOUR_DATA_PLANE_URL'  # default: https://hosted.rudderlabs.com
+analytics.dataPlaneUrl = 'https://YOUR_DATA_PLANE_URL'  # required
 analytics.on_error = lambda error, batch: print('RudderStack error:', error)  # queued mode only
 analytics.debug = False
 analytics.gzip = True
 ```
 
-Set module-level options (`upload_size`, `upload_interval` in seconds, `max_queue_size`, `timeout`, `max_retries`, `retry_config`, `sync_mode`, `proxies`, `thread`, `before_enqueue`, and `before_enqueue_on_error`) before the first module call, when the default client is lazily created. Importing `rudderstack.analytics` does not read `.env` files; load environment variables in your application startup if needed.
+Set `write_key`, `dataPlaneUrl`, and any optional module-level settings (`upload_size`, `upload_interval` in seconds, `max_queue_size`, `timeout`, `max_retries`, `retry_config`, `sync_mode`, `proxies`, `thread`, `before_enqueue`, and `before_enqueue_on_error`) before the first module call, when the default client is lazily created. Both `write_key` and `dataPlaneUrl` are required non-empty strings (there is no default data plane URL). Importing `rudderstack.analytics` does not read `.env` files; load environment variables in your application startup if needed.
 
 For applications that send to multiple sources or manage client lifecycles explicitly, instantiate `Client` directly:
 
@@ -193,6 +193,7 @@ from rudderstack.analytics import Client
 
 client = Client(
     'YOUR_WRITE_KEY',
+    host='https://YOUR_DATA_PLANE_URL',
     before_enqueue=before_enqueue,
     before_enqueue_on_error='drop',
 )
@@ -253,7 +254,7 @@ configuration is reachable before upgrading.
 | :--- | :--- |
 | Supports Python `>= 3.8` | Requires Python `>= 3.11` (tested on `3.11`–`3.14`) |
 | `analytics.track(...)` (and `identify`, `group`, `alias`, `page`, `screen`) returned `None` | Returns `(success, message)` matching `Client` methods |
-| Importing `rudderstack.analytics` called `dotenv.load_dotenv()` and read `os.getenv('TEST_DATA_PLANE_URL')` with no default; `post()` later fell back to `https://api.rudderstack.com` | No `.env` side effects on import; default `dataPlaneUrl` / `Client` `host` is `https://hosted.rudderlabs.com` |
+| Importing `rudderstack.analytics` called `dotenv.load_dotenv()` and read `os.getenv('TEST_DATA_PLANE_URL')` with no default; `post()` later fell back to `https://api.rudderstack.com` | No `.env` side effects on import and no default host; `analytics.dataPlaneUrl` / `Client(..., host=...)` is required (`AssertionError` when omitted or empty) |
 | Deprecated module-level `analytics.host` attribute existed | Removed (`AttributeError` on get/set); configure `analytics.dataPlaneUrl` instead |
 | `max_retries=10` via `backoff`, single unretried attempt in `sync_mode=True` | Shared `RetryConfig` (`max_retries=3` default, clamped bounds, `Retry-After` floor, queued `429` cooldown, `Rsa-*` headers, `RetryExhaustedError`, and `RetryableLaterError` above `5s` in `sync_mode=True`) |
 | Installed `python-dotenv`, `deprecation`, `python-dateutil`, and `backoff` | Runtime `install_requires` reduced to `requests` and `idna` |
