@@ -18,14 +18,16 @@ EVENT_CALLS = (
 
 
 class TestPublicApiContract(unittest.TestCase):
-    def test_module_discards_client_results(self):
+    def test_module_returns_client_event_results_and_none_for_lifecycle(self):
         client = mock.Mock()
         with mock.patch.object(analytics, 'default_client', client):
             for method, args in EVENT_CALLS:
                 with self.subTest(method=method):
                     getattr(client, method).return_value = mock.sentinel.result
-                    self.assertIsNone(getattr(analytics, method)(
-                        *args, message_id='message-id'))
+                    self.assertIs(
+                        getattr(analytics, method)(*args, message_id='message-id'),
+                        mock.sentinel.result,
+                    )
                     getattr(client, method).assert_called_once_with(
                         *args, message_id='message-id')
             for method in ('flush', 'join', 'shutdown'):
@@ -33,17 +35,38 @@ class TestPublicApiContract(unittest.TestCase):
                     getattr(client, method).return_value = mock.sentinel.result
                     self.assertIsNone(getattr(analytics, method)())
 
-    def test_module_returns_none_when_queue_accepts_or_rejects_event(self):
+    def test_module_returns_enqueue_tuple_when_queue_accepts_or_rejects_event(self):
         for method, args in EVENT_CALLS:
             with self.subTest(method=method):
                 client = Client('test-key', send=False, max_queue_size=1)
                 # Enable enqueueing without starting a background consumer.
                 client.send = True
                 with mock.patch.object(analytics, 'default_client', client):
-                    self.assertIsNone(getattr(analytics, method)(*args))
+                    accepted = getattr(analytics, method)(
+                        *args, message_id='accepted-id')
+                    self.assertIsInstance(accepted, tuple)
+                    self.assertEqual(len(accepted), 2)
+                    success, message = accepted
+                    self.assertIs(success, True)
+                    self.assertEqual(message['type'], method)
+                    self.assertEqual(message['messageId'], 'accepted-id')
                     self.assertEqual(client.queue.qsize(), 1)
-                    self.assertIsNone(getattr(analytics, method)(*args))
+
+                    rejected = getattr(analytics, method)(
+                        *args, message_id='rejected-id')
+                    self.assertIsInstance(rejected, tuple)
+                    self.assertEqual(len(rejected), 2)
+                    success, rejected_message = rejected
+                    self.assertIs(success, False)
+                    self.assertEqual(rejected_message['type'], method)
+                    self.assertEqual(rejected_message['messageId'], 'rejected-id')
                     self.assertEqual(client.queue.qsize(), 1)
+
+    def test_module_returns_true_and_none_when_before_enqueue_drops_event(self):
+        client = Client('test-key', send=False, before_enqueue=lambda event: None)
+        with mock.patch.object(analytics, 'default_client', client):
+            result = analytics.track('user-id', 'dropped event')
+        self.assertEqual(result, (True, None))
 
     def test_client_returns_success_and_message(self):
         for method, args in EVENT_CALLS:
