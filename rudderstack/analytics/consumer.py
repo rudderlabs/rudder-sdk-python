@@ -133,6 +133,8 @@ class Consumer(Thread):
             )
             if remaining <= 0.0:
                 return True
+            if remaining >= self.retry_config.max_elapsed_retry_time:
+                return True
             try:
                 self._sleep(remaining)
             except RetryAbortedError:
@@ -173,6 +175,11 @@ class Consumer(Thread):
             return False
 
     def _split_and_upload(self, batch):
+        if not self.running:
+            abort_error = RetryAbortedError('consumer stopped')
+            self.log.error('error uploading: %s', abort_error)
+            self._notify_on_error(abort_error, batch)
+            return False
         mid = len(batch) // 2
         left = batch[:mid]
         right = batch[mid:]

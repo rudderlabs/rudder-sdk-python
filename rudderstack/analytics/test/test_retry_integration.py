@@ -792,7 +792,7 @@ def test_queued_429_cooldown_is_shared_across_clients_and_isolated_by_key():
     assert by_msg_id['msg-a'][1]['headers'][HEADER_RETRY_ATTEMPT] == '1'
 
 
-def test_queued_429_retry_after_past_budget_does_not_block_flush_or_shutdown():
+def test_queued_429_retry_after_past_budget_keeps_cooldown_without_blocking_flush():
     steps = [
         (
             429,
@@ -819,18 +819,41 @@ def test_queued_429_retry_after_past_budget_does_not_block_flush_or_shutdown():
         start = time.monotonic()
         try:
             client.track('user-1', 'Dropped Batch', message_id='msg-drop')
-            client.track('user-1', 'Next Batch', message_id='msg-next')
+            client.track('user-1', 'Blocked By Cooldown', message_id='msg-next')
             client.flush()
         finally:
             client.shutdown()
         elapsed = time.monotonic() - start
 
     assert elapsed < 1.0
-    assert len(recorded) == 2
-    assert len(errors) == 1
+    # Second batch must NOT send during the server-requested 3600s cooldown.
+    assert len(recorded) == 1
+    assert len(errors) == 2
     assert isinstance(errors[0][0], RetryExhaustedError)
+    assert errors[0][0].attempts == 1
     assert errors[0][0].retry_after == 3600.0
     assert [m['messageId'] for m in errors[0][1]] == ['msg-drop']
+    assert isinstance(errors[1][0], RetryExhaustedError)
+    assert errors[1][0].reason == 'server-429'
+    assert errors[1][0].attempts == 0
+    assert errors[1][0].retry_after >= 3590.0
+    assert [m['messageId'] for m in errors[1][1]] == ['msg-next']
+
+
+def test_2xx_with_oversized_retry_after_header_succeeds_without_retry():
+    huge_retry_after = '9' * 5000
+    steps = [(200, {'Retry-After': huge_retry_after}, {'ok': True})]
+    with fake_dataplane(steps) as (url, recorded):
+        client = Client(
+            'wk-200-huge-ra',
+            host=url,
+            sync_mode=True,
+            retry_config=RetryConfig(max_retries=2, base_delay=0.01, jitter_ratio=0.0),
+        )
+        ok, _ = client.track('user-1', 'Accepted With Huge Retry-After')
+        assert ok is True
+
+    assert len(recorded) == 1
 
 
 def test_join_interrupting_retry_wait_reports_retry_aborted_to_on_error(caplog):

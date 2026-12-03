@@ -275,8 +275,6 @@ def _handle_response(
 ):
     try:
         status_code = res.status_code
-        res_headers = getattr(res, 'headers', None) or {}
-        retry_after = parse_retry_after_header(res_headers)
         body_read_failed = _drain_response_body(
             res,
             status_code,
@@ -289,6 +287,8 @@ def _handle_response(
         if 200 <= status_code < 300:
             log.debug('data uploaded successfully')
             return res
+        res_headers = getattr(res, 'headers', None) or {}
+        retry_after = parse_retry_after_header(res_headers)
         code, message = _extract_error_payload(res, write_key, body_read_failed, log)
     finally:
         close = getattr(res, 'close', None)

@@ -169,7 +169,13 @@ def parse_retry_after_value(value):
     trimmed = value.strip()
     if not trimmed or not trimmed.isascii() or not trimmed.isdigit():
         return None
-    return float(int(trimmed))
+    try:
+        parsed = float(int(trimmed))
+    except (ValueError, OverflowError):
+        return None
+    if not math.isfinite(parsed):
+        return None
+    return parsed
 
 
 def parse_retry_after_header(headers):
@@ -582,7 +588,11 @@ def _wait_for_scope_cooldown(
                 reason=last_reason or 'server-429',
                 attempts=attempts,
                 elapsed=now - started_at,
-                retry_after=last_retry_after,
+                retry_after=(
+                    last_retry_after
+                    if last_retry_after is not None
+                    else remaining_cooldown
+                ),
             )
         sleep_fn(remaining_cooldown)
 
@@ -608,6 +618,13 @@ def _next_retry_delay_or_raise(
         profile=profile,
         jitter_unit=jitter_fn(),
     )
+
+    if (
+        profile == PROFILE_QUEUED
+        and decision.status_code == 429
+        and cooldown_registry is not None
+    ):
+        cooldown_registry.pause(scope_key, after_call + delay)
 
     if after_call >= deadline or attempts >= config.max_total_attempts:
         raise make_retry_exhausted_error(
@@ -635,13 +652,6 @@ def _next_retry_delay_or_raise(
             elapsed=after_call - started_at,
             retry_after=decision.retry_after,
         )
-
-    if (
-        profile == PROFILE_QUEUED
-        and decision.status_code == 429
-        and cooldown_registry is not None
-    ):
-        cooldown_registry.pause(scope_key, after_call + delay)
 
     return delay
 

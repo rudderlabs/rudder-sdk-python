@@ -35,6 +35,7 @@ from rudderstack.analytics.retry import (
     classify_transport_exception,
     compute_retry_delay,
     execute_with_retry,
+    parse_retry_after_value,
 )
 
 
@@ -689,7 +690,7 @@ def test_max_retries_zero_disables_retries_without_sleeping():
     assert exc_info.value.reason == 'server-503'
 
 
-def test_429_does_not_record_cooldown_when_retry_is_not_taken():
+def test_429_records_cooldown_even_when_batch_budget_is_exhausted():
     clock = FakeClock(0.0)
     registry = CooldownRegistry()
     scope = ('https://example.dataplane', 'wk_123')
@@ -714,10 +715,12 @@ def test_429_does_not_record_cooldown_when_retry_is_not_taken():
         )
 
     assert exc_info.value.retry_after == 3600.0
-    assert registry.remaining(scope, clock.now) == 0.0
+    assert registry.remaining(scope, clock.now) == 3600.0
     assert clock.sleeps == []
 
-    # Final attempt with max_retries=0 also skips cooldown since no retry runs.
+    # Final attempt with max_retries=0 also records scope cooldown.
+    registry.clear()
+
     def rate_limited_short(_timeout, _headers):
         raise APIError(429, 'rate_limited', 'Too Many Requests', retry_after=5.0)
 
@@ -737,4 +740,13 @@ def test_429_does_not_record_cooldown_when_retry_is_not_taken():
             jitter_fn=lambda: 0.0,
         )
 
-    assert registry.remaining(scope, clock.now) == 0.0
+    assert registry.remaining(scope, clock.now) == 5.0
+
+
+def test_parse_retry_after_ignores_overflow_and_huge_digit_strings():
+    assert parse_retry_after_value('1' + '0' * 400) is None
+    assert parse_retry_after_value('9' * 5000) is None
+    decision = classify_http_response(429, {'Retry-After': '9' * 5000})
+    assert decision.classification == 'retryable'
+    assert decision.reason == 'server-429'
+    assert decision.retry_after is None

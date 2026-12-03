@@ -344,3 +344,34 @@ class TestConsumer(unittest.TestCase):
         self.assertEqual([m['messageId'] for m in errors[0][1]], ['m1'])
         self.assertIsInstance(errors[1][0], RetryAbortedError)
         self.assertEqual([m['messageId'] for m in errors[1][1]], ['m2'])
+
+    def test_split_on_413_skips_all_children_when_paused_during_parent(self):
+        q = Queue()
+        m1 = {'type': 'track', 'event': 'e1', 'userId': 'u1', 'messageId': 'm1'}
+        m2 = {'type': 'track', 'event': 'e2', 'userId': 'u1', 'messageId': 'm2'}
+        q.put(m1)
+        q.put(m2)
+        errors = []
+        consumer = Consumer(
+            q,
+            host=TEST_DATA_PLANE_URL,
+            write_key=TEST_WRITE_KEY,
+            upload_size=2,
+            upload_interval=0.1,
+            on_error=lambda err, batch: errors.append((err, batch)),
+        )
+        calls = []
+
+        def fake_request(batch):
+            calls.append([m['messageId'] for m in batch])
+            consumer.pause()
+            raise APIError(413, 'payload_too_large', 'Payload Too Large')
+
+        with mock.patch.object(consumer, 'request', side_effect=fake_request):
+            self.assertFalse(consumer.upload())
+
+        self.assertEqual(calls, [['m1', 'm2']])
+        self.assertEqual(q.unfinished_tasks, 0)
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0][0], RetryAbortedError)
+        self.assertEqual([m['messageId'] for m in errors[0][1]], ['m1', 'm2'])
