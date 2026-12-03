@@ -127,12 +127,12 @@ analytics.dataPlaneUrl = 'https://YOUR_DATA_PLANE_URL'
 ### Key Behavioral Changes
 
 - **Default `max_retries`**: Changed from `10` to `3` (up to `4` total attempts).
-- **Clamped bounds**: Out-of-range retry values are clamped rather than disabling retries or permitting unbounded loops. In particular, `max_retries` is clamped to `1..10` (passing `max_retries=0` clamps to `1`), `max_elapsed_retry_time` defaults to `300.0`s for queued mode (`0.1..600.0`s) and `30.0`s for `sync_mode=True` (`0.1..300.0`s), and `base_delay` defaults to `0.1`s (`0.01..30.0`s).
+- **Clamped bounds**: Out-of-range retry values are clamped rather than permitting unbounded loops. In particular, `max_retries` is clamped to `0..10` (`0` disables retries, matching PHP SDK v3), `max_elapsed_retry_time` defaults to `300.0`s for queued mode (`0.1..600.0`s) and `30.0`s for `sync_mode=True` (`0.1..300.0`s), and `base_delay` defaults to `0.1`s (`0.01..30.0`s).
 - **HTTP classification**:
   - `2xx`: Success.
-  - `400`, `401`, `403`, `404`, `413`, `415`, `422`, and non-`2xx`/`4xx`/`5xx` statuses: Terminal `APIError` (never retried).
+  - `400`, `401`, `403`, `404`, `413`, `415`, `422`, and non-`2xx`/`4xx`/`5xx` statuses: Terminal `APIError` (unchanged payloads are never retried; in queued mode, multi-event batches receiving `413` split recursively so only oversized single events are dropped and reported to `on_error`).
   - `429`, `408`, `421`, `425`, unclassified `4xx`, all `5xx`, timeouts, and connection errors: Retryable within `RetryConfig` budgets.
-- **`Retry-After` and queued `429` cooldown**: Non-negative integer delay-seconds `Retry-After` headers set a minimum retry delay floor on any retryable response. In queued mode, `429` responses without a valid `Retry-After` default to a `30.0`s floor (`rate_limit_fallback_delay`) and pause the `(host, write_key)` scope so subsequent queued batches wait without burning retry attempts.
+- **`Retry-After` and queued `429` cooldown**: Non-negative integer delay-seconds `Retry-After` headers set a minimum retry delay floor on any retryable response. In queued mode, `429` responses without a valid `Retry-After` default to a `30.0`s floor (`rate_limit_fallback_delay`) and pause the `(host, write_key)` scope whenever a retry wait is taken, so subsequent queued batches wait without burning retry attempts (and waits exceeding `max_elapsed_retry_time` do not block `flush()`/`shutdown()`). If `join()` interrupts an active retry wait, the dropped batch is reported to `on_error` with `RetryAbortedError`.
 - **Retry headers**: Retry attempts (`attempt >= 1`) send `Rsa-Retry-Attempt`, `Rsa-Since-Last-Attempt`, `Rsa-Since-First-Attempt`, and `Rsa-Retry-Reason`.
 - **`sync_mode=True` retries and exceptions**:
   - `sync_mode=True` raises delivery exceptions directly to the caller on the calling thread without calling `on_error`. Handle `RetryableLaterError`, `RetryExhaustedError`, and `APIError` in a `try`/`except` block; `on_error` applies only to queued background delivery.

@@ -98,10 +98,10 @@ For more information on the supported calls, refer to the [**documentation**](ht
 Retries are enforced for transient delivery failures across both queued background workers and `sync_mode=True` sends:
 
 - **Success (`2xx`)**: Delivery succeeds immediately.
-- **Terminal errors (no retry)**: Known non-retryable client statuses (`400`, `401`, `403`, `404`, `413`, `415`, `422`) and non-`2xx`/`4xx`/`5xx` responses fail immediately as `APIError` without retrying.
+- **Terminal errors (no retry)**: Known non-retryable client statuses (`400`, `401`, `403`, `404`, `413`, `415`, `422`) and non-`2xx`/`4xx`/`5xx` responses fail immediately as `APIError` without retrying the unchanged payload. In queued mode, HTTP `413` on a multi-event batch recursively splits the batch in half so only oversized individual events are dropped and passed to `on_error`.
 - **Retryable errors**: `429`, `408`, `421`, `425`, unclassified `4xx`, all `5xx` responses, request timeouts, and network connection errors retry with bounded exponential backoff and positive jitter.
 - **Status-first classification**: Once HTTP status and headers arrive, truncated response bodies do not turn a `2xx` or terminal `4xx` response into a transport retry or discard `Retry-After` on a `429`/`5xx` response.
-- **`Retry-After` & `429` cooldown**: Non-negative integer delay-seconds `Retry-After` headers are honored as a delay floor on any retryable status (HTTP-date and invalid values fall back to backoff). In queued mode, `429` responses without a valid `Retry-After` use `rate_limit_fallback_delay` (`30s` default) and pause the `(host, write_key)` scope so queued batches wait without burning retry attempts.
+- **`Retry-After` & `429` cooldown**: Non-negative integer delay-seconds `Retry-After` headers are honored as a delay floor on any retryable status (HTTP-date and invalid values fall back to backoff). In queued mode, `429` responses without a valid `Retry-After` use `rate_limit_fallback_delay` (`30s` default) and pause the `(host, write_key)` scope whenever a retry wait is scheduled, so queued batches wait without burning retry attempts. If a retry wait is interrupted by shutdown (`join()`), the aborted batch is logged and reported to `on_error` as `RetryAbortedError`.
 - **Retry headers**: Retry attempts (`attempt >= 1`) include `Rsa-Retry-Attempt`, `Rsa-Since-Last-Attempt`, `Rsa-Since-First-Attempt`, and `Rsa-Retry-Reason`. Initial attempts omit these headers.
 
 ### Configuring `RetryConfig`
@@ -110,7 +110,7 @@ Use `RetryConfig` to customize retry behavior within SDK-enforced safety bounds:
 
 | Option | Default | Clamped Bounds | Description |
 | :--- | :--- | :--- | :--- |
-| `max_retries` | `3` | `1..10` | Maximum retry attempts after the initial attempt (up to `max_retries + 1` total attempts). |
+| `max_retries` | `3` | `0..10` | Maximum retry attempts after the initial attempt (`0` disables retries; up to `max_retries + 1` total attempts). |
 | `max_elapsed_retry_time` | `300.0`s (queued) / `30.0`s (`sync_mode=True`) | `0.1..600.0`s (queued) / `0.1..300.0`s (`sync_mode=True`) | Total monotonic wall-clock budget across attempts, body reads, and retry sleeps. |
 | `base_delay` | `0.1`s | `0.01..30.0`s | Initial exponential backoff delay (`base_delay * 2**attempt_index`). |
 | `max_backoff_delay` | `30.0`s | `base_delay..300.0`s | Upper cap on computed exponential backoff before `Retry-After` floor and jitter. |
