@@ -29,7 +29,8 @@ class TestConsumer(unittest.TestCase):
         self.assertNotEqual(base, scope('https://dp.example.test/data-plane'))
         self.assertNotEqual(base, scope('https://dp.example.test:8443/Data-Plane'))
         self.assertNotEqual(base, scope('https://dp.example.test/Data-Plane', 'other-key'))
-        self.assertEqual(scope(None), scope('HTTPS://Hosted.RudderLabs.com/'))
+        self.assertEqual(scope(None)[0], '')
+        self.assertEqual(scope('HTTPS://DP.Example.TEST/'), scope('https://dp.example.test'))
 
     def test_next(self):
         q = Queue()

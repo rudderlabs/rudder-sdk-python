@@ -306,7 +306,7 @@ def _case_sync_blocking_cap(fixture):
 def _case_preserves_message_id(_fixture):
     seen_ids = []
     clock = FakeClock(0.0)
-    client = Client('test-key', send=False)
+    client = Client('test-key', host='https://example.test', send=False)
     ok, msg = client.track('u1', 'Order Completed', message_id='msg-1')
     assert ok is True
     batch = [msg]

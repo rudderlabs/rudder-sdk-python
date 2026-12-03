@@ -6,7 +6,6 @@ import time
 from urllib.parse import urlsplit, urlunsplit
 
 from rudderstack.analytics.request import (
-    DEFAULT_HOST,
     DatetimeSerializer,
     _sanitize_text,
     post,
@@ -34,7 +33,9 @@ def _cooldown_scope_url(host):
     URL schemes and hostnames are case-insensitive, so the key uses lowercase
     for both. The path stays case-sensitive.
     """
-    url = remove_trailing_slash(host or DEFAULT_HOST)
+    if not isinstance(host, str) or not host.strip():
+        return ''
+    url = remove_trailing_slash(host.strip())
     try:
         parts = urlsplit(url)
     except ValueError:
