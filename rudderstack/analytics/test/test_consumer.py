@@ -11,6 +11,7 @@ from queue import Queue
 
 from rudderstack.analytics.consumer import Consumer, MAX_MSG_SIZE
 from rudderstack.analytics.request import APIError
+from rudderstack.analytics.retry import RetryAbortedError, RetryConfig, RetryExhaustedError
 
 
 TEST_WRITE_KEY = 'test-write-key'
@@ -18,6 +19,18 @@ TEST_DATA_PLANE_URL = 'https://example.test'
 
 
 class TestConsumer(unittest.TestCase):
+
+    def test_cooldown_scope_ignores_scheme_and_hostname_case(self):
+        def scope(host, write_key=TEST_WRITE_KEY):
+            return Consumer(Queue(), write_key, host=host)._scope_key
+
+        base = scope('https://dp.example.test/Data-Plane')
+        self.assertEqual(base, scope('HTTPS://DP.Example.TEST/Data-Plane/'))
+        self.assertNotEqual(base, scope('https://dp.example.test/data-plane'))
+        self.assertNotEqual(base, scope('https://dp.example.test:8443/Data-Plane'))
+        self.assertNotEqual(base, scope('https://dp.example.test/Data-Plane', 'other-key'))
+        self.assertEqual(scope(None)[0], '')
+        self.assertEqual(scope('HTTPS://DP.Example.TEST/'), scope('https://dp.example.test'))
 
     def test_next(self):
         q = Queue()
@@ -162,56 +175,88 @@ class TestConsumer(unittest.TestCase):
                 'userId': 'userId'
             }
             # request() should succeed if the number of exceptions raised is
-            # less than the retries parameter.
+            # less than or equal to the retries parameter.
             if exception_count <= consumer.retries:
                 consumer.request([track])
             else:
                 # if exceptions are raised more times than the retries
-                # parameter, we expect the exception to be returned to
-                # the caller.
+                # parameter, we expect RetryExhaustedError (preserving the
+                # underlying exception family such as APIError).
                 try:
                     consumer.request([track])
-                except type(expected_exception) as exc:
-                    self.assertEqual(exc, expected_exception)
+                except RetryExhaustedError as exc:
+                    if isinstance(expected_exception, APIError):
+                        self.assertIsInstance(exc, APIError)
+                        self.assertEqual(exc.status, expected_exception.status)
                 else:
                     self.fail(
                         "request() should raise an exception if still failing "
                         "after %d retries" % consumer.retries)
 
     def test_request_retry(self):
+        fast_retry = RetryConfig(
+            max_retries=3,
+            base_delay=0.01,
+            jitter_ratio=0.0,
+            rate_limit_fallback_delay=0.1,
+        )
         # we should retry on general errors
-        consumer = Consumer(None, host=TEST_DATA_PLANE_URL, 
-        write_key=TEST_WRITE_KEY,)
+        consumer = Consumer(
+            None,
+            host=TEST_DATA_PLANE_URL,
+            write_key=TEST_WRITE_KEY,
+            retry_config=fast_retry,
+        )
         self._test_request_retry(consumer, Exception('generic exception'), 2)
 
         # we should retry on server errors
-        consumer = Consumer(None,host=TEST_DATA_PLANE_URL, 
-        write_key=TEST_WRITE_KEY,)
-        self._test_request_retry(consumer, APIError(
-            500, 'code', 'Internal Server Error'), 2)
+        consumer = Consumer(
+            None,
+            host=TEST_DATA_PLANE_URL,
+            write_key=TEST_WRITE_KEY,
+            retry_config=fast_retry,
+        )
+        self._test_request_retry(
+            consumer, APIError(500, 'code', 'Internal Server Error'), 2
+        )
 
         # we should retry on HTTP 429 errors
-        consumer = Consumer(None, host=TEST_DATA_PLANE_URL, 
-        write_key=TEST_WRITE_KEY,)
-        self._test_request_retry(consumer, APIError(
-            429, 'code', 'Too Many Requests'), 2)
+        consumer = Consumer(
+            None,
+            host=TEST_DATA_PLANE_URL,
+            write_key=TEST_WRITE_KEY,
+            retry_config=fast_retry,
+        )
+        self._test_request_retry(
+            consumer, APIError(429, 'code', 'Too Many Requests'), 2
+        )
 
-        # we should NOT retry on other client errors
-        consumer = Consumer(None,host=TEST_DATA_PLANE_URL, 
-        write_key=TEST_WRITE_KEY,)
+        # we should NOT retry on terminal 4xx client errors
+        consumer = Consumer(
+            None,
+            host=TEST_DATA_PLANE_URL,
+            write_key=TEST_WRITE_KEY,
+            retry_config=fast_retry,
+        )
         api_error = APIError(400, 'code', 'Client Errors')
         try:
             self._test_request_retry(consumer, api_error, 1)
-        except APIError:
-            pass
+        except APIError as exc:
+            self.assertNotIsInstance(exc, RetryExhaustedError)
+            self.assertEqual(exc.attempts, 1)
         else:
             self.fail('request() should not retry on client errors')
 
-        # test for number of exceptions raise > retries value
-        consumer = Consumer(None, host=TEST_DATA_PLANE_URL, 
-        write_key=TEST_WRITE_KEY, retries=3)
-        self._test_request_retry(consumer, APIError(
-            500, 'code', 'Internal Server Error'), 3)
+        # test for number of exceptions raised > retries value
+        consumer = Consumer(
+            None,
+            host=TEST_DATA_PLANE_URL,
+            write_key=TEST_WRITE_KEY,
+            retry_config=fast_retry,
+        )
+        self._test_request_retry(
+            consumer, APIError(500, 'code', 'Internal Server Error'), 4
+        )
 
     def test_pause(self):
         consumer = Consumer(None, host=TEST_DATA_PLANE_URL, 
@@ -265,3 +310,69 @@ class TestConsumer(unittest.TestCase):
 
         _, kwargs = session_post.call_args
         self.assertEqual(kwargs['proxies'], TEST_PROXY)
+
+    def test_split_on_413_aborts_right_half_when_paused(self):
+        q = Queue()
+        m1 = {'type': 'track', 'event': 'e1', 'userId': 'u1', 'messageId': 'm1'}
+        m2 = {'type': 'track', 'event': 'e2', 'userId': 'u1', 'messageId': 'm2'}
+        q.put(m1)
+        q.put(m2)
+        errors = []
+        consumer = Consumer(
+            q,
+            host=TEST_DATA_PLANE_URL,
+            write_key=TEST_WRITE_KEY,
+            upload_size=2,
+            upload_interval=0.1,
+            on_error=lambda err, batch: errors.append((err, batch)),
+        )
+        calls = []
+
+        def fake_request(batch):
+            calls.append([m['messageId'] for m in batch])
+            if len(batch) == 2:
+                raise APIError(413, 'payload_too_large', 'Payload Too Large')
+            consumer.pause()
+            raise RetryAbortedError('consumer stopped')
+
+        with mock.patch.object(consumer, 'request', side_effect=fake_request):
+            self.assertFalse(consumer.upload())
+
+        self.assertEqual(calls, [['m1', 'm2'], ['m1']])
+        self.assertEqual(q.unfinished_tasks, 0)
+        self.assertEqual(len(errors), 2)
+        self.assertIsInstance(errors[0][0], RetryAbortedError)
+        self.assertEqual([m['messageId'] for m in errors[0][1]], ['m1'])
+        self.assertIsInstance(errors[1][0], RetryAbortedError)
+        self.assertEqual([m['messageId'] for m in errors[1][1]], ['m2'])
+
+    def test_split_on_413_skips_all_children_when_paused_during_parent(self):
+        q = Queue()
+        m1 = {'type': 'track', 'event': 'e1', 'userId': 'u1', 'messageId': 'm1'}
+        m2 = {'type': 'track', 'event': 'e2', 'userId': 'u1', 'messageId': 'm2'}
+        q.put(m1)
+        q.put(m2)
+        errors = []
+        consumer = Consumer(
+            q,
+            host=TEST_DATA_PLANE_URL,
+            write_key=TEST_WRITE_KEY,
+            upload_size=2,
+            upload_interval=0.1,
+            on_error=lambda err, batch: errors.append((err, batch)),
+        )
+        calls = []
+
+        def fake_request(batch):
+            calls.append([m['messageId'] for m in batch])
+            consumer.pause()
+            raise APIError(413, 'payload_too_large', 'Payload Too Large')
+
+        with mock.patch.object(consumer, 'request', side_effect=fake_request):
+            self.assertFalse(consumer.upload())
+
+        self.assertEqual(calls, [['m1', 'm2']])
+        self.assertEqual(q.unfinished_tasks, 0)
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0][0], RetryAbortedError)
+        self.assertEqual([m['messageId'] for m in errors[0][1]], ['m1', 'm2'])

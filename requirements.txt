@@ -4,8 +4,6 @@
 #
 #    pip-compile requirements.in
 #
-backoff==2.2.1
-    # via -r requirements.in
 certifi==2026.10.18
     # via requests
 charset-normalizer==3.3.2
@@ -36,6 +34,8 @@ pyflakes==4.0.3
     # via flake8
 pygments==2.21.0
     # via pytest
+pysocks==1.7.1
+    # via -r requirements.in
 pytest==9.0.3
     # via -r requirements.in
 pyyaml==6.0.3
