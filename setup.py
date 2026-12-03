@@ -21,7 +21,7 @@ install_requires = [
 
 tests_require = [
     "mock==5.1.0",
-    "flake8==7.1.1",
+    "flake8==7.4.1",
 ]
 
 setup(
@@ -34,7 +34,7 @@ setup(
     maintainer_email='sdk@rudderstack.com',
     packages=['rudderstack.analytics', 'rudderstack.analytics.test'],
     package_data={'rudderstack.analytics.test': ['fixtures/*.json']},
-    python_requires='>=3.8.0',
+    python_requires='>=3.11',
     license='MIT License',
     install_requires=install_requires,
     keywords=['rudder', 'rudderstack', 'analytics'],
@@ -51,11 +51,11 @@ setup(
         "Operating System :: OS Independent",
         "Programming Language :: Python",
         "Programming Language :: Python :: 3",
-        "Programming Language :: Python :: 3.8",
-        "Programming Language :: Python :: 3.9",
-        "Programming Language :: Python :: 3.10",
+        "Programming Language :: Python :: 3 :: Only",
         "Programming Language :: Python :: 3.11",
         "Programming Language :: Python :: 3.12",
+        "Programming Language :: Python :: 3.13",
+        "Programming Language :: Python :: 3.14",
         "Topic :: Software Development :: Libraries :: Python Modules",
     ],
     zip_safe=False,

@@ -7,10 +7,7 @@ import requests
 
 from rudderstack.analytics.test.test_constants import TEST_PROXY
 
-try:
-    from queue import Queue
-except ImportError:
-    from Queue import Queue
+from queue import Queue
 
 from rudderstack.analytics.consumer import Consumer, MAX_MSG_SIZE
 from rudderstack.analytics.request import APIError
