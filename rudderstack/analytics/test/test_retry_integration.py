@@ -18,6 +18,7 @@ from rudderstack.analytics.retry import (
     HEADER_RETRY_REASON,
     HEADER_SINCE_FIRST_ATTEMPT,
     HEADER_SINCE_LAST_ATTEMPT,
+    RetryAbortedError,
     RetryConfig,
     RetryExhaustedError,
     RetryableLaterError,
@@ -417,6 +418,7 @@ def test_join_wakes_consumer_immediately_during_long_cooldown_sleep():
 
 
 def test_module_exports_retry_types_and_forwards_retry_config():
+    assert analytics.RetryAbortedError is RetryAbortedError
     assert analytics.RetryConfig is RetryConfig
     assert analytics.RetryExhaustedError is RetryExhaustedError
     assert analytics.RetryableLaterError is RetryableLaterError
@@ -788,3 +790,187 @@ def test_queued_429_cooldown_is_shared_across_clients_and_isolated_by_key():
 
     assert len(by_msg_id['msg-a']) == 2
     assert by_msg_id['msg-a'][1]['headers'][HEADER_RETRY_ATTEMPT] == '1'
+
+
+def test_queued_429_retry_after_past_budget_does_not_block_flush_or_shutdown():
+    steps = [
+        (
+            429,
+            {'Retry-After': '3600'},
+            {'code': 'rate_limited', 'message': 'Retry in 1 hour'},
+        ),
+        (200, {}, {'ok': True}),
+    ]
+    errors = []
+    with fake_dataplane(steps) as (url, recorded):
+        client = Client(
+            'wk-huge-ra',
+            host=url,
+            upload_size=1,
+            upload_interval=0.01,
+            retry_config=RetryConfig(
+                max_retries=3,
+                max_elapsed_retry_time=5.0,
+                base_delay=0.01,
+                jitter_ratio=0.0,
+            ),
+            on_error=lambda err, batch: errors.append((err, batch)),
+        )
+        start = time.monotonic()
+        try:
+            client.track('user-1', 'Dropped Batch', message_id='msg-drop')
+            client.track('user-1', 'Next Batch', message_id='msg-next')
+            client.flush()
+        finally:
+            client.shutdown()
+        elapsed = time.monotonic() - start
+
+    assert elapsed < 1.0
+    assert len(recorded) == 2
+    assert len(errors) == 1
+    assert isinstance(errors[0][0], RetryExhaustedError)
+    assert errors[0][0].retry_after == 3600.0
+    assert [m['messageId'] for m in errors[0][1]] == ['msg-drop']
+
+
+def test_join_interrupting_retry_wait_reports_retry_aborted_to_on_error(caplog):
+    first_429_sent = Event()
+
+    def send_429(handler):
+        payload = json.dumps(
+            {'code': 'rate_limited', 'message': 'Too Many Requests'}
+        ).encode('utf-8')
+        handler.send_response(429)
+        handler.send_header('Content-Type', 'application/json')
+        handler.send_header('Retry-After', '10')
+        handler.end_headers()
+        handler.wfile.write(payload)
+        first_429_sent.set()
+
+    errors = []
+    with caplog.at_level('ERROR', logger='rudderstack'):
+        with fake_dataplane([send_429]) as (url, recorded):
+            client = Client(
+                'wk-abort-wait',
+                host=url,
+                upload_size=1,
+                upload_interval=0.01,
+                retry_config=RetryConfig(
+                    max_retries=3,
+                    max_elapsed_retry_time=30.0,
+                    base_delay=0.01,
+                    jitter_ratio=0.0,
+                ),
+                on_error=lambda err, batch: errors.append((err, batch)),
+            )
+            client.track('user-1', 'Interrupted Event', message_id='msg-abort')
+            assert first_429_sent.wait(timeout=2.0)
+            time.sleep(0.05)
+
+            start = time.monotonic()
+            client.join()
+            elapsed = time.monotonic() - start
+
+    assert elapsed < 1.0
+    assert len(recorded) == 1
+    assert client.queue.unfinished_tasks == 0
+    assert len(errors) == 1
+    assert isinstance(errors[0][0], RetryAbortedError)
+    assert [m['messageId'] for m in errors[0][1]] == ['msg-abort']
+    assert any('consumer stopped' in rec.getMessage() for rec in caplog.records)
+
+
+def test_queued_413_splits_batch_and_drops_only_oversized_event():
+    delivered_ids = []
+    lock = Lock()
+
+    def reject_if_contains_big(handler):
+        with lock:
+            batch = recorded[-1]['body']['batch']
+        ids = [m['messageId'] for m in batch]
+        if 'msg-big' in ids:
+            payload = json.dumps(
+                {'code': 'payload_too_large', 'message': 'Payload Too Large'}
+            ).encode('utf-8')
+            handler.send_response(413)
+            handler.send_header('Content-Type', 'application/json')
+            handler.end_headers()
+            handler.wfile.write(payload)
+            return
+        with lock:
+            delivered_ids.extend(ids)
+        payload = json.dumps({'ok': True}).encode('utf-8')
+        handler.send_response(200)
+        handler.send_header('Content-Type', 'application/json')
+        handler.end_headers()
+        handler.wfile.write(payload)
+
+    errors = []
+    steps = [reject_if_contains_big] * 10
+    with fake_dataplane(steps) as (url, recorded):
+        client = Client(
+            'wk-split-413',
+            host=url,
+            upload_size=4,
+            upload_interval=0.05,
+            retry_config=RetryConfig(max_retries=2, base_delay=0.01, jitter_ratio=0.0),
+            on_error=lambda err, batch: errors.append((err, batch)),
+        )
+        try:
+            for mid in ('msg-1', 'msg-2', 'msg-big', 'msg-4'):
+                client.track('user-1', 'Batch Event', message_id=mid)
+            client.flush()
+        finally:
+            client.shutdown()
+
+    assert delivered_ids == ['msg-1', 'msg-2', 'msg-4']
+    assert len(errors) == 1
+    assert isinstance(errors[0][0], APIError)
+    assert errors[0][0].status == 413
+    assert [m['messageId'] for m in errors[0][1]] == ['msg-big']
+
+
+def test_queued_413_splits_combined_oversized_batch_and_delivers_all_events():
+    delivered_ids = []
+    lock = Lock()
+
+    def reject_if_more_than_two(handler):
+        with lock:
+            batch = recorded[-1]['body']['batch']
+        if len(batch) > 2:
+            payload = json.dumps(
+                {'code': 'payload_too_large', 'message': 'Batch Too Large'}
+            ).encode('utf-8')
+            handler.send_response(413)
+            handler.send_header('Content-Type', 'application/json')
+            handler.end_headers()
+            handler.wfile.write(payload)
+            return
+        with lock:
+            delivered_ids.extend(m['messageId'] for m in batch)
+        payload = json.dumps({'ok': True}).encode('utf-8')
+        handler.send_response(200)
+        handler.send_header('Content-Type', 'application/json')
+        handler.end_headers()
+        handler.wfile.write(payload)
+
+    errors = []
+    steps = [reject_if_more_than_two] * 10
+    with fake_dataplane(steps) as (url, recorded):
+        client = Client(
+            'wk-split-all-ok',
+            host=url,
+            upload_size=4,
+            upload_interval=0.05,
+            retry_config=RetryConfig(max_retries=2, base_delay=0.01, jitter_ratio=0.0),
+            on_error=lambda err, batch: errors.append((err, batch)),
+        )
+        try:
+            for mid in ('m-1', 'm-2', 'm-3', 'm-4'):
+                client.track('user-1', 'Batch Event', message_id=mid)
+            client.flush()
+        finally:
+            client.shutdown()
+
+    assert delivered_ids == ['m-1', 'm-2', 'm-3', 'm-4']
+    assert errors == []

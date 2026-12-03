@@ -7,13 +7,14 @@ from rudderstack.analytics.request import (
     RetryExhaustedError,
     RetryableLaterError,
 )
-from rudderstack.analytics.retry import RetryConfig
+from rudderstack.analytics.retry import RetryAbortedError, RetryConfig
 
 __version__ = VERSION
 
 __all__ = [
     'APIError',
     'Client',
+    'RetryAbortedError',
     'RetryConfig',
     'RetryExhaustedError',
     'RetryableLaterError',

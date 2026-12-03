@@ -12,6 +12,7 @@ from rudderstack.analytics.request import (
     post,
 )
 from rudderstack.analytics.retry import (
+    APIError,
     CooldownRegistry,
     DEFAULT_MAX_RETRIES,
     PROFILE_QUEUED,
@@ -142,24 +143,47 @@ class Consumer(Thread):
         if not self._wait_before_dequeue_if_cooling_down():
             return False
 
-        success = False
         batch = self.next()
         if len(batch) == 0:
             return False
 
         try:
-            self.request(batch)
-            success = True
-        except RetryAbortedError:
-            success = False
-        except Exception as e:
-            self.log.error('error uploading: %s', e)
-            success = False
-            self._notify_on_error(e, batch)
+            return self._upload_batch(batch)
         finally:
             for _ in batch:
                 self.queue.task_done()
-        return success
+
+    def _upload_batch(self, batch):
+        """Upload a batch, splitting on HTTP 413 when multiple items are present."""
+        try:
+            self.request(batch)
+            return True
+        except APIError as e:
+            if e.status == 413 and len(batch) > 1:
+                self.log.warning(
+                    'batch rejected with 413; splitting %d items', len(batch)
+                )
+                return self._split_and_upload(batch)
+            self.log.error('error uploading: %s', e)
+            self._notify_on_error(e, batch)
+            return False
+        except Exception as e:
+            self.log.error('error uploading: %s', e)
+            self._notify_on_error(e, batch)
+            return False
+
+    def _split_and_upload(self, batch):
+        mid = len(batch) // 2
+        left = batch[:mid]
+        right = batch[mid:]
+        left_ok = self._upload_batch(left)
+        if not self.running:
+            abort_error = RetryAbortedError('consumer stopped')
+            self.log.error('error uploading: %s', abort_error)
+            self._notify_on_error(abort_error, right)
+            return False
+        right_ok = self._upload_batch(right)
+        return left_ok and right_ok
 
     def _notify_on_error(self, error, batch):
         if not self.on_error:

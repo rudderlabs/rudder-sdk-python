@@ -11,7 +11,7 @@ import requests
 
 SYNC_MAX_BLOCKING_RETRY_DELAY = 5.0
 
-MIN_MAX_RETRIES = 1
+MIN_MAX_RETRIES = 0
 MAX_MAX_RETRIES = 10
 DEFAULT_MAX_RETRIES = 3
 
@@ -476,7 +476,7 @@ class RequestRetryExhaustedError(RetryExhaustedError, requests.RequestException)
 
 
 class RetryAbortedError(Exception):
-    """Internal signal raised when a background consumer stops during a retry wait."""
+    """Raised when a background consumer stops during a retry wait."""
 
 
 def classify_exception(exc):
@@ -609,13 +609,6 @@ def _next_retry_delay_or_raise(
         jitter_unit=jitter_fn(),
     )
 
-    if (
-        profile == PROFILE_QUEUED
-        and decision.status_code == 429
-        and cooldown_registry is not None
-    ):
-        cooldown_registry.pause(scope_key, after_call + delay)
-
     if after_call >= deadline or attempts >= config.max_total_attempts:
         raise make_retry_exhausted_error(
             exc,
@@ -642,6 +635,13 @@ def _next_retry_delay_or_raise(
             elapsed=after_call - started_at,
             retry_after=decision.retry_after,
         )
+
+    if (
+        profile == PROFILE_QUEUED
+        and decision.status_code == 429
+        and cooldown_registry is not None
+    ):
+        cooldown_registry.pause(scope_key, after_call + delay)
 
     return delay
 

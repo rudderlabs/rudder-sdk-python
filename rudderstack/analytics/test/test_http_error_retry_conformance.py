@@ -405,17 +405,23 @@ def _case_bounded_config(fixture):
     assert clamped_high.jitter_ratio == MIN_JITTER_RATIO
 
     clamped_low = RetryConfig(
-        max_retries=0,
+        max_retries=-1,
         max_elapsed_retry_time=0.0,
         base_delay=999.0,
         max_backoff_delay=999.0,
         jitter_ratio=float('nan'),
     ).validated(profile=PROFILE_SYNC_NO_QUEUE)
-    assert clamped_low.max_retries == MIN_MAX_RETRIES
+    assert clamped_low.max_retries == MIN_MAX_RETRIES == 0
     assert clamped_low.max_elapsed_retry_time == MIN_MAX_ELAPSED_RETRY_TIME
     assert clamped_low.base_delay == MAX_BASE_DELAY
     assert clamped_low.max_backoff_delay == MAX_BACKOFF_DELAY_CAP
     assert clamped_low.jitter_ratio == 0.0
+    assert (
+        RetryConfig(max_retries=0)
+        .validated(profile=PROFILE_QUEUED)
+        .max_retries
+        == 0
+    )
     assert (
         RetryConfig(jitter_ratio=5.0)
         .validated(profile=PROFILE_SYNC_NO_QUEUE)
@@ -657,3 +663,78 @@ def test_consumer_rechecks_extended_scope_cooldown_before_dequeue():
 
     assert clock.sleeps == [10.0, 20.0]
     assert send_times == [30.0]
+
+
+def test_max_retries_zero_disables_retries_without_sleeping():
+    clock = FakeClock(0.0)
+    calls = []
+
+    def fail_503(_timeout, retry_headers):
+        calls.append(retry_headers)
+        raise APIError(503, 'unavailable', 'Service Unavailable')
+
+    with pytest.raises(RetryExhaustedError) as exc_info:
+        execute_with_retry(
+            fail_503,
+            RetryConfig(max_retries=0, base_delay=0.1, jitter_ratio=0.0),
+            profile=PROFILE_QUEUED,
+            clock_fn=clock,
+            sleep_fn=clock.sleep,
+            jitter_fn=lambda: 0.0,
+        )
+
+    assert calls == [None]
+    assert clock.sleeps == []
+    assert exc_info.value.attempts == 1
+    assert exc_info.value.reason == 'server-503'
+
+
+def test_429_does_not_record_cooldown_when_retry_is_not_taken():
+    clock = FakeClock(0.0)
+    registry = CooldownRegistry()
+    scope = ('https://example.dataplane', 'wk_123')
+
+    def rate_limited_3600(_timeout, _headers):
+        raise APIError(429, 'rate_limited', 'Too Many Requests', retry_after=3600.0)
+
+    with pytest.raises(RetryExhaustedError) as exc_info:
+        execute_with_retry(
+            rate_limited_3600,
+            RetryConfig(
+                max_retries=3,
+                max_elapsed_retry_time=300.0,
+                jitter_ratio=0.0,
+            ),
+            profile=PROFILE_QUEUED,
+            cooldown_registry=registry,
+            scope_key=scope,
+            clock_fn=clock,
+            sleep_fn=clock.sleep,
+            jitter_fn=lambda: 0.0,
+        )
+
+    assert exc_info.value.retry_after == 3600.0
+    assert registry.remaining(scope, clock.now) == 0.0
+    assert clock.sleeps == []
+
+    # Final attempt with max_retries=0 also skips cooldown since no retry runs.
+    def rate_limited_short(_timeout, _headers):
+        raise APIError(429, 'rate_limited', 'Too Many Requests', retry_after=5.0)
+
+    with pytest.raises(RetryExhaustedError):
+        execute_with_retry(
+            rate_limited_short,
+            RetryConfig(
+                max_retries=0,
+                max_elapsed_retry_time=300.0,
+                jitter_ratio=0.0,
+            ),
+            profile=PROFILE_QUEUED,
+            cooldown_registry=registry,
+            scope_key=scope,
+            clock_fn=clock,
+            sleep_fn=clock.sleep,
+            jitter_fn=lambda: 0.0,
+        )
+
+    assert registry.remaining(scope, clock.now) == 0.0

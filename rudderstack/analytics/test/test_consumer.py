@@ -11,7 +11,7 @@ from queue import Queue
 
 from rudderstack.analytics.consumer import Consumer, MAX_MSG_SIZE
 from rudderstack.analytics.request import APIError
-from rudderstack.analytics.retry import RetryConfig, RetryExhaustedError
+from rudderstack.analytics.retry import RetryAbortedError, RetryConfig, RetryExhaustedError
 
 
 TEST_WRITE_KEY = 'test-write-key'
@@ -309,3 +309,38 @@ class TestConsumer(unittest.TestCase):
 
         _, kwargs = session_post.call_args
         self.assertEqual(kwargs['proxies'], TEST_PROXY)
+
+    def test_split_on_413_aborts_right_half_when_paused(self):
+        q = Queue()
+        m1 = {'type': 'track', 'event': 'e1', 'userId': 'u1', 'messageId': 'm1'}
+        m2 = {'type': 'track', 'event': 'e2', 'userId': 'u1', 'messageId': 'm2'}
+        q.put(m1)
+        q.put(m2)
+        errors = []
+        consumer = Consumer(
+            q,
+            host=TEST_DATA_PLANE_URL,
+            write_key=TEST_WRITE_KEY,
+            upload_size=2,
+            upload_interval=0.1,
+            on_error=lambda err, batch: errors.append((err, batch)),
+        )
+        calls = []
+
+        def fake_request(batch):
+            calls.append([m['messageId'] for m in batch])
+            if len(batch) == 2:
+                raise APIError(413, 'payload_too_large', 'Payload Too Large')
+            consumer.pause()
+            raise RetryAbortedError('consumer stopped')
+
+        with mock.patch.object(consumer, 'request', side_effect=fake_request):
+            self.assertFalse(consumer.upload())
+
+        self.assertEqual(calls, [['m1', 'm2'], ['m1']])
+        self.assertEqual(q.unfinished_tasks, 0)
+        self.assertEqual(len(errors), 2)
+        self.assertIsInstance(errors[0][0], RetryAbortedError)
+        self.assertEqual([m['messageId'] for m in errors[0][1]], ['m1'])
+        self.assertIsInstance(errors[1][0], RetryAbortedError)
+        self.assertEqual([m['messageId'] for m in errors[1][1]], ['m2'])
