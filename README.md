@@ -28,12 +28,11 @@ pip install rudder-sdk-python
 ```python
 import rudderstack.analytics as analytics
 
-analytics.write_key = <SOURCE_WRITE_KEY>
-analytics.on_error = <FAILURE CALLBACK>
-analytics.debug = <True or False>
-analytics.dataPlaneUrl = <RUDDERSTACK_DATA_PLANE_URL>
-
-analytics.gzip = <True or False>
+analytics.write_key = 'YOUR_SOURCE_WRITE_KEY'
+analytics.dataPlaneUrl = 'https://YOUR_DATA_PLANE_URL'
+analytics.on_error = lambda error, batch: print('RudderStack error:', error)
+analytics.debug = False
+analytics.gzip = True
 ```
 
 Set the module-level `upload_size`, `upload_interval` (in seconds),
@@ -45,7 +44,7 @@ default client.
 Once the RudderStack client is initialized, you can use it to send your customer events. A sample `track` call is shown below:
 
 ```python
-rudder_analytics.track('developer_user_id', 'Simple Track Event', {
+analytics.track('developer_user_id', 'Simple Track Event', {
   'key1': 'val1'
 })
 analytics.track('user_id', 'Simple Track Event', anonymous_id='anonymousId',
