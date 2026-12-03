@@ -28,10 +28,15 @@ class TestModule(unittest.TestCase):
         self.addCleanup(client_patcher.stop)
 
     def test_no_write_key(self):
-        with mock.patch.object(analytics, 'default_client', None), \
-                mock.patch.object(analytics, 'write_key', None), \
-                mock.patch.object(analytics, 'dataPlaneUrl', TEST_DATA_PLANE_URL):
-            self.assertRaises(AssertionError, analytics.track)
+        for bad_write_key in (None, '', '   '):
+            with self.subTest(write_key=bad_write_key), \
+                    mock.patch.object(analytics, 'default_client', None), \
+                    mock.patch.object(analytics, 'write_key', bad_write_key), \
+                    mock.patch.object(analytics, 'dataPlaneUrl', TEST_DATA_PLANE_URL):
+                with self.assertRaisesRegex(
+                        AssertionError,
+                        r'^write_key must be a non-empty string$'):
+                    analytics.track('userId', 'python module event')
 
     def test_requires_data_plane_url(self):
         for bad_url in (None, '', '   '):
@@ -39,8 +44,10 @@ class TestModule(unittest.TestCase):
                     mock.patch.object(analytics, 'default_client', None), \
                     mock.patch.object(analytics, 'write_key', TEST_WRITE_KEY), \
                     mock.patch.object(analytics, 'dataPlaneUrl', bad_url):
-                self.assertRaises(
-                    AssertionError, analytics.track, 'userId', 'python module event')
+                with self.assertRaisesRegex(
+                        AssertionError,
+                        r'^host \(data plane URL\) must be a non-empty string$'):
+                    analytics.track('userId', 'python module event')
 
     def test_custom_data_plane_url_is_forwarded_to_client(self):
         created_client = mock.Mock()

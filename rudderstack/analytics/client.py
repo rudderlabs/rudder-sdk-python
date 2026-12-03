@@ -61,10 +61,12 @@ class Client(object):
         The hook runs once on the calling thread before queueing or sending.
         A dropped event returns (True, None); hook errors never call on_error.
         """
-        require('write_key', write_key, str)
-        require('host', host, str)
-        if not host.strip():
-            raise AssertionError('host must be a non-empty string')
+        if not isinstance(write_key, str) or not write_key.strip():
+            raise AssertionError('write_key must be a non-empty string')
+        if not isinstance(host, str) or not host.strip():
+            raise AssertionError(
+                'host (data plane URL) must be a non-empty string'
+            )
         if before_enqueue is not None and not callable(before_enqueue):
             raise AssertionError('before_enqueue must be callable or None')
         if before_enqueue_on_error not in BEFORE_ENQUEUE_ON_ERROR:

@@ -49,9 +49,10 @@ class TestRequestOptions(unittest.TestCase):
                 self.assertNotIn('proxies', self.session_post.call_args.kwargs)
 
     def test_post_requires_non_empty_host(self):
+        pattern = r'^host \(data plane URL\) must be a non-empty string$'
         for bad_host in (None, '', '   ', 123):
             with self.subTest(host=bad_host):
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, pattern):
                     post('test-key', host=bad_host, batch=[])
 
     def test_default_and_custom_timeouts(self):

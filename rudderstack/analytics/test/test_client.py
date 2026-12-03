@@ -33,14 +33,26 @@ class TestClient(unittest.TestCase):
         return client
 
     def test_requires_write_key(self):
-        self.assertRaises(AssertionError, Client)
+        pattern = r'^write_key must be a non-empty string$'
+        for bad_key in (None, '', '   ', 123):
+            with self.subTest(write_key=bad_key):
+                with self.assertRaisesRegex(AssertionError, pattern):
+                    Client(bad_key, host=TEST_DATA_PLANE_URL)
+                with self.assertRaisesRegex(AssertionError, pattern):
+                    Client(bad_key, host=TEST_DATA_PLANE_URL, send=False)
+        with self.assertRaisesRegex(AssertionError, pattern):
+            Client()
 
     def test_requires_host(self):
+        pattern = r'^host \(data plane URL\) must be a non-empty string$'
         for bad_host in (None, '', '   ', 123):
             with self.subTest(host=bad_host):
-                self.assertRaises(AssertionError, Client, TEST_WRITE_KEY, host=bad_host)
-                self.assertRaises(AssertionError, Client, TEST_WRITE_KEY, host=bad_host, send=False)
-        self.assertRaises(AssertionError, Client, TEST_WRITE_KEY)
+                with self.assertRaisesRegex(AssertionError, pattern):
+                    Client(TEST_WRITE_KEY, host=bad_host)
+                with self.assertRaisesRegex(AssertionError, pattern):
+                    Client(TEST_WRITE_KEY, host=bad_host, send=False)
+        with self.assertRaisesRegex(AssertionError, pattern):
+            Client(TEST_WRITE_KEY)
 
     def test_empty_flush(self):
         self.client.flush()

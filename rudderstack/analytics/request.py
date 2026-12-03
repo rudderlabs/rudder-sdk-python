@@ -17,7 +17,7 @@ _session = sessions.Session()
 def post(write_key, host=None, gzip=True, timeout=15, proxies=None, **kwargs):
     """Post the `kwargs` to the API"""
     if not isinstance(host, str) or not host.strip():
-        raise ValueError('host must be a non-empty string')
+        raise ValueError('host (data plane URL) must be a non-empty string')
     log = logging.getLogger('rudderstack')
     body = kwargs
     body["sentAt"] = datetime.now(timezone.utc).isoformat()
