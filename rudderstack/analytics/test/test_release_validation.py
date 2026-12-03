@@ -164,14 +164,19 @@ def test_notification_distinguishes_publication_from_acceptance():
     assert workflow(PUBLISH_WORKFLOW)['concurrency']['cancel-in-progress'] is False
 
 
-def test_pr_matrix_keeps_old_python_on_ubuntu_24_04():
-    matrix = workflow(REPOSITORY_ROOT / '.github' / 'workflows' / 'build.yml')['jobs']['build']
-    assert matrix['runs-on'] == '${{ matrix.runner }}'
-    assert matrix['strategy']['matrix']['include'] == [
-        {'python-version': version, 'runner': 'ubuntu-24.04' if version in ('3.8', '3.9')
-         else 'ubuntu-latest'}
-        for version in ('3.8', '3.9', '3.10', '3.11', '3.12')
-    ]
+def test_pr_matrix_runs_supported_python_versions_on_ubuntu_latest():
+    build_workflow = workflow(REPOSITORY_ROOT / '.github' / 'workflows' / 'build.yml')
+    assert build_workflow['on']['pull_request']['branches'] == ['master', 'v3.0.0']
+    matrix = build_workflow['jobs']['build']
+    assert matrix['runs-on'] == 'ubuntu-latest'
+    assert matrix['strategy']['matrix'] == {
+        'python-version': ['3.11', '3.12', '3.13', '3.14'],
+    }
+    title_workflow = workflow(REPOSITORY_ROOT / '.github' / 'workflows' / 'check_pr_title.yml')
+    assert title_workflow['on']['pull_request']['branches'] == ['master', 'v3.0.0']
+    sonar_workflow = workflow(REPOSITORY_ROOT / '.github' / 'workflows' / 'sonarcloud.yml')
+    assert sonar_workflow['on']['push']['branches'] == ['master', 'v3.0.0']
+    assert sonar_workflow['on']['pull_request']['branches'] == ['master', 'v3.0.0']
 
 
 @pytest.mark.parametrize('build,publish,accept,status,registry', [

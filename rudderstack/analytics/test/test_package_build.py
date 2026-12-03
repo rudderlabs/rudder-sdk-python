@@ -39,3 +39,34 @@ runpy.run_path("setup.py", run_name="__main__")
             str(REPOSITORY_ROOT / 'rudderstack/analytics/version.py')
         )['VERSION']
     )
+
+
+def test_setup_declares_python_3_11_floor_and_classifiers():
+    script = '''
+import json
+import runpy
+import sys
+import types
+
+captured = {}
+setuptools = types.ModuleType("setuptools")
+setuptools.setup = lambda **metadata: captured.update(metadata)
+sys.modules["setuptools"] = setuptools
+runpy.run_path("setup.py", run_name="__main__")
+print(json.dumps({
+    "python_requires": captured["python_requires"],
+    "classifiers": captured["classifiers"],
+}))
+'''
+    result = subprocess.run(
+        [sys.executable, '-c', script], cwd=REPOSITORY_ROOT,
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    import json
+    metadata = json.loads(result.stdout)
+    assert metadata['python_requires'] == '>=3.11'
+    for supported in ('3.11', '3.12', '3.13', '3.14'):
+        assert f'Programming Language :: Python :: {supported}' in metadata['classifiers']
+    for dropped in ('3.8', '3.9', '3.10'):
+        assert f'Programming Language :: Python :: {dropped}' not in metadata['classifiers']
