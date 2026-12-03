@@ -3,8 +3,7 @@ import logging
 import numbers
 
 from decimal import Decimal
-from datetime import date, datetime
-from dateutil.tz import tzlocal, tzutc
+from datetime import date, datetime, timezone
 
 log = logging.getLogger('rudderstack')
 
@@ -15,10 +14,8 @@ def is_naive(dt):
 
 
 def total_seconds(delta):
-    """Determines total seconds with python < 2.7 compat."""
-    # http://stackoverflow.com/questions/3694835/python-2-6-5-divide-timedelta-with-timedelta
-    return (delta.microseconds
-            + (delta.seconds + delta.days * 24 * 3600) * 1e6) / 1e6
+    """Determines total seconds for a datetime.timedelta."""
+    return delta.total_seconds()
 
 
 def guess_timezone(dt):
@@ -30,9 +27,9 @@ def guess_timezone(dt):
         if total_seconds(delta) < 5:
             # this was created using datetime.datetime.now()
             # so we are in the local timezone
-            return dt.replace(tzinfo=tzlocal())
+            return dt.astimezone()
         # at this point, the best we can do is guess UTC
-        return dt.replace(tzinfo=tzutc())
+        return dt.replace(tzinfo=timezone.utc)
 
     return dt
 

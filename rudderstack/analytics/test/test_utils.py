@@ -2,8 +2,6 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import unittest
 
-from dateutil.tz import tzutc
-
 from rudderstack.analytics import utils
 
 
@@ -11,7 +9,7 @@ class TestUtils(unittest.TestCase):
 
     def test_timezone_utils(self):
         now = datetime.now()
-        utcnow = datetime.now(tz=tzutc())
+        utcnow = datetime.now(tz=timezone.utc)
         self.assertTrue(utils.is_naive(now))
         self.assertFalse(utils.is_naive(utcnow))
 

@@ -38,7 +38,7 @@ class TestPublicApiContract(unittest.TestCase):
     def test_module_returns_enqueue_tuple_when_queue_accepts_or_rejects_event(self):
         for method, args in EVENT_CALLS:
             with self.subTest(method=method):
-                client = Client('test-key', send=False, max_queue_size=1)
+                client = Client('test-key', host='https://example.test', send=False, max_queue_size=1)
                 # Enable enqueueing without starting a background consumer.
                 client.send = True
                 with mock.patch.object(analytics, 'default_client', client):
@@ -63,7 +63,7 @@ class TestPublicApiContract(unittest.TestCase):
                     self.assertEqual(client.queue.qsize(), 1)
 
     def test_module_returns_true_and_none_when_before_enqueue_drops_event(self):
-        client = Client('test-key', send=False, before_enqueue=lambda event: None)
+        client = Client('test-key', host='https://example.test', send=False, before_enqueue=lambda event: None)
         with mock.patch.object(analytics, 'default_client', client):
             result = analytics.track('user-id', 'dropped event')
         self.assertEqual(result, (True, None))
@@ -71,7 +71,7 @@ class TestPublicApiContract(unittest.TestCase):
     def test_client_returns_success_and_message(self):
         for method, args in EVENT_CALLS:
             with self.subTest(method=method):
-                client = Client('test-key', send=False)
+                client = Client('test-key', host='https://example.test', send=False)
                 result = getattr(client, method)(
                     *args, message_id='message-id')
                 self.assertIsInstance(result, tuple)
@@ -84,7 +84,7 @@ class TestPublicApiContract(unittest.TestCase):
     def test_client_returns_false_and_message_when_queue_is_full(self):
         for method, args in EVENT_CALLS:
             with self.subTest(method=method):
-                client = Client('test-key', send=False, max_queue_size=1)
+                client = Client('test-key', host='https://example.test', send=False, max_queue_size=1)
                 client.send = True
                 success, message = getattr(client, method)(*args)
                 self.assertIs(success, True)
@@ -99,13 +99,13 @@ class TestPublicApiContract(unittest.TestCase):
                 self.assertEqual(message['type'], method)
 
     def test_module_preserves_validation_errors(self):
-        client = Client('test-key', send=False)
+        client = Client('test-key', host='https://example.test', send=False)
         with mock.patch.object(analytics, 'default_client', client):
             with self.assertRaises(AssertionError):
                 analytics.track('user-id', event=123)
 
     def test_client_lifecycle_returns_none(self):
-        client = Client('test-key', send=False)
+        client = Client('test-key', host='https://example.test', send=False)
         for method in ('flush', 'join', 'shutdown'):
             with self.subTest(method=method):
                 self.assertIsNone(getattr(client, method)())

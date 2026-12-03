@@ -56,6 +56,7 @@ runpy.run_path("setup.py", run_name="__main__")
 print(json.dumps({
     "python_requires": captured["python_requires"],
     "classifiers": captured["classifiers"],
+    "install_requires": captured["install_requires"],
 }))
 '''
     result = subprocess.run(
@@ -70,3 +71,6 @@ print(json.dumps({
         assert f'Programming Language :: Python :: {supported}' in metadata['classifiers']
     for dropped in ('3.8', '3.9', '3.10'):
         assert f'Programming Language :: Python :: {dropped}' not in metadata['classifiers']
+    joined_reqs = ' '.join(metadata['install_requires'])
+    for removed_dep in ('python-dotenv', 'deprecation', 'python-dateutil'):
+        assert removed_dep not in joined_reqs
