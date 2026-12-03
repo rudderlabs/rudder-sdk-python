@@ -60,7 +60,7 @@ if not success:
 
 ## 3. Load `.env` Explicitly and Pass Your Data Plane URL
 
-In `2.x`, importing `rudderstack.analytics` imported `get_env.py`, which called `dotenv.load_dotenv()` at import time (mutating `os.environ`) and initialized the default data plane URL from `os.environ.get('TEST_DATA_PLANE_URL', 'https://api.rudderstack.com')`.
+In `2.x`, importing `rudderstack.analytics` imported `get_env.py`, which called `dotenv.load_dotenv()` at import time (mutating `os.environ`) and read `os.getenv('TEST_DATA_PLANE_URL')` with no default; `post()` later fell back to `https://api.rudderstack.com` when no data plane URL was configured.
 
 In `3.0`:
 - `rudderstack/analytics/get_env.py` is removed; importing the SDK has no `.env` or `os.environ` side effects.
@@ -132,7 +132,7 @@ analytics.dataPlaneUrl = 'https://YOUR_DATA_PLANE_URL'
   - `2xx`: Success.
   - `400`, `401`, `403`, `404`, `413`, `415`, `422`, and non-`2xx`/`4xx`/`5xx` statuses: Terminal `APIError` (unchanged payloads are never retried; in queued mode, multi-event batches receiving `413` split recursively so only oversized single events are dropped and reported to `on_error`).
   - `429`, `408`, `421`, `425`, unclassified `4xx`, all `5xx`, timeouts, and connection errors: Retryable within `RetryConfig` budgets.
-- **`Retry-After` and queued `429` cooldown**: Non-negative integer delay-seconds `Retry-After` headers set a minimum retry delay floor on any retryable response. In queued mode, `429` responses without a valid `Retry-After` default to a `30.0`s floor (`rate_limit_fallback_delay`) and pause the `(host, write_key)` scope whenever a retry wait is taken, so subsequent queued batches wait without burning retry attempts (and waits exceeding `max_elapsed_retry_time` do not block `flush()`/`shutdown()`). If `join()` interrupts an active retry wait, the dropped batch is reported to `on_error` with `RetryAbortedError`.
+- **`Retry-After` and queued `429` cooldown**: Non-negative integer delay-seconds `Retry-After` headers set a minimum retry delay floor on any retryable response. In queued mode, `429` responses without a valid `Retry-After` default to a `30.0`s floor (`rate_limit_fallback_delay`) and always record a `(host, write_key)` scope cooldown so subsequent queued batches wait without burning retry attempts or sending early; if an active cooldown exceeds `max_elapsed_retry_time`, pending batches fail to `on_error` as `RetryExhaustedError` immediately without sending or blocking `flush()`/`shutdown()`. If `join()` interrupts an active retry wait, the dropped batch is reported to `on_error` with `RetryAbortedError`.
 - **Retry headers**: Retry attempts (`attempt >= 1`) send `Rsa-Retry-Attempt`, `Rsa-Since-Last-Attempt`, `Rsa-Since-First-Attempt`, and `Rsa-Retry-Reason`.
 - **`sync_mode=True` retries and exceptions**:
   - `sync_mode=True` raises delivery exceptions directly to the caller on the calling thread without calling `on_error`. Handle `RetryableLaterError`, `RetryExhaustedError`, and `APIError` in a `try`/`except` block; `on_error` applies only to queued background delivery.

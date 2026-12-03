@@ -13,7 +13,7 @@
 
 RudderStack’s Python SDK lets you track events from your Python application. Once enabled, the event requests hit the RudderStack servers. RudderStack then transforms and routes these events to your specified destination platforms.
 
-More details on the Python SDK can be found in our [**documentation**](https://docs.rudderstack.com/stream-sources/rudderstack-sdk-integration-guides/rudderstack-python-sdk). Upgrading from 2.x? See [**Migrating from 2.x to 3.0**](#migrating-from-2x-to-30) and [**MIGRATION.md**](https://github.com/rudderlabs/rudder-sdk-python/blob/master/MIGRATION.md).
+More details on the Python SDK can be found in our [**documentation**](https://docs.rudderstack.com/stream-sources/rudderstack-sdk-integration-guides/rudderstack-python-sdk). Upgrading from 2.x? See [**Migrating from 2.x to 3.0**](#migrating-from-2x-to-30) and [**MIGRATION.md**](./MIGRATION.md).
 
 ## Requirements
 
@@ -101,7 +101,7 @@ Retries are enforced for transient delivery failures across both queued backgrou
 - **Terminal errors (no retry)**: Known non-retryable client statuses (`400`, `401`, `403`, `404`, `413`, `415`, `422`) and non-`2xx`/`4xx`/`5xx` responses fail immediately as `APIError` without retrying the unchanged payload. In queued mode, HTTP `413` on a multi-event batch recursively splits the batch in half so only oversized individual events are dropped and passed to `on_error`.
 - **Retryable errors**: `429`, `408`, `421`, `425`, unclassified `4xx`, all `5xx` responses, request timeouts, and network connection errors retry with bounded exponential backoff and positive jitter.
 - **Status-first classification**: Once HTTP status and headers arrive, truncated response bodies do not turn a `2xx` or terminal `4xx` response into a transport retry or discard `Retry-After` on a `429`/`5xx` response.
-- **`Retry-After` & `429` cooldown**: Non-negative integer delay-seconds `Retry-After` headers are honored as a delay floor on any retryable status (HTTP-date and invalid values fall back to backoff). In queued mode, `429` responses without a valid `Retry-After` use `rate_limit_fallback_delay` (`30s` default) and pause the `(host, write_key)` scope whenever a retry wait is scheduled, so queued batches wait without burning retry attempts. If a retry wait is interrupted by shutdown (`join()`), the aborted batch is logged and reported to `on_error` as `RetryAbortedError`.
+- **`Retry-After` & `429` cooldown**: Non-negative integer delay-seconds `Retry-After` headers are honored as a delay floor on any retryable status (HTTP-date and invalid values fall back to backoff). In queued mode, `429` responses without a valid `Retry-After` use `rate_limit_fallback_delay` (`30s` default) and always record a `(host, write_key)` scope cooldown so queued batches wait without burning retry attempts or sending early; if an active cooldown exceeds `max_elapsed_retry_time`, pending batches fail to `on_error` as `RetryExhaustedError` immediately without sending or blocking `flush()`/`shutdown()`. If a retry wait is interrupted by shutdown (`join()`), the aborted batch is logged and reported to `on_error` as `RetryAbortedError`.
 - **Retry headers**: Retry attempts (`attempt >= 1`) include `Rsa-Retry-Attempt`, `Rsa-Since-Last-Attempt`, `Rsa-Since-First-Attempt`, and `Rsa-Retry-Reason`. Initial attempts omit these headers.
 
 ### Configuring `RetryConfig`
@@ -253,12 +253,12 @@ configuration is reachable before upgrading.
 | :--- | :--- |
 | Supports Python `>= 3.8` | Requires Python `>= 3.11` (tested on `3.11`–`3.14`) |
 | `analytics.track(...)` (and `identify`, `group`, `alias`, `page`, `screen`) returned `None` | Returns `(success, message)` matching `Client` methods |
-| Importing `rudderstack.analytics` called `dotenv.load_dotenv()` and read `TEST_DATA_PLANE_URL` (default `https://api.rudderstack.com`) | No `.env` side effects on import; default `dataPlaneUrl` / `Client` `host` is `https://hosted.rudderlabs.com` |
+| Importing `rudderstack.analytics` called `dotenv.load_dotenv()` and read `os.getenv('TEST_DATA_PLANE_URL')` with no default; `post()` later fell back to `https://api.rudderstack.com` | No `.env` side effects on import; default `dataPlaneUrl` / `Client` `host` is `https://hosted.rudderlabs.com` |
 | Deprecated module-level `analytics.host` attribute existed | Removed (`AttributeError` on get/set); configure `analytics.dataPlaneUrl` instead |
 | `max_retries=10` via `backoff`, single unretried attempt in `sync_mode=True` | Shared `RetryConfig` (`max_retries=3` default, clamped bounds, `Retry-After` floor, queued `429` cooldown, `Rsa-*` headers, `RetryExhaustedError`, and `RetryableLaterError` above `5s` in `sync_mode=True`) |
 | Installed `python-dotenv`, `deprecation`, `python-dateutil`, and `backoff` | Runtime `install_requires` reduced to `requests` and `idna` |
 
-See [**MIGRATION.md**](https://github.com/rudderlabs/rudder-sdk-python/blob/master/MIGRATION.md) for detailed before/after code examples.
+See [**MIGRATION.md**](./MIGRATION.md) for detailed before/after code examples.
 
 ## About RudderStack
 
