@@ -227,6 +227,20 @@ def test_retryable_statuses_retry_with_exact_reason_and_succeed(status):
     assert HEADER_RETRY_ATTEMPT not in recorded[0]['headers']
     assert recorded[1]['headers'][HEADER_RETRY_ATTEMPT] == '1'
     assert recorded[1]['headers'][HEADER_RETRY_REASON] == f'server-{status}'
+    assert recorded[1]['body']['batch'] == recorded[0]['body']['batch']
+
+
+def test_large_error_body_uses_only_the_first_64_kib_for_diagnostics():
+    from rudderstack.analytics.request import post
+
+    prefix = b'x' * 65536
+    with fake_dataplane([(429, {'Retry-After': '8'}, prefix + b'private-tail')]) as (url, _):
+        with pytest.raises(APIError) as raised:
+            post('test-key', host=url, batch=[])
+
+    assert raised.value.status == 429
+    assert raised.value.retry_after == 8
+    assert raised.value.message == prefix.decode()
 
 
 def test_queued_429_pauses_write_key_scope_without_burning_other_batch_attempts():
@@ -856,7 +870,7 @@ def test_2xx_with_oversized_retry_after_header_succeeds_without_retry():
     assert len(recorded) == 1
 
 
-def test_join_interrupting_retry_wait_reports_retry_aborted_to_on_error(caplog):
+def test_join_interrupting_retry_wait_reports_last_failure_to_on_error(caplog):
     first_429_sent = Event()
 
     def send_429(handler):
@@ -898,9 +912,21 @@ def test_join_interrupting_retry_wait_reports_retry_aborted_to_on_error(caplog):
     assert len(recorded) == 1
     assert client.queue.unfinished_tasks == 0
     assert len(errors) == 1
-    assert isinstance(errors[0][0], RetryAbortedError)
+    err = errors[0][0]
+    assert isinstance(err, RetryAbortedError)
+    # The dropped batch carries its last failure, not only "consumer stopped".
+    assert isinstance(err, APIError)
+    assert err.status == 429
+    assert err.status_text == 'Too Many Requests'
+    assert err.message == 'Too Many Requests'
+    assert err.reason == 'server-429'
+    assert err.outcome == 'aborted'
+    assert err.attempts == 1
+    assert err.retry_after == 10.0
     assert [m['messageId'] for m in errors[0][1]] == ['msg-abort']
-    assert any('consumer stopped' in rec.getMessage() for rec in caplog.records)
+    assert any(
+        '429 Too Many Requests' in rec.getMessage() for rec in caplog.records
+    )
 
 
 def test_queued_413_splits_batch_and_drops_only_oversized_event():
