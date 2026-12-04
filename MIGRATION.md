@@ -218,17 +218,19 @@ In `2.x`, `flush()` called `queue.join()`. It waited until every queued batch wa
 `flush()` (queued mode) returns at the first of these events:
 
 1. The queue is empty and every batch has a result (delivered, or failed and reported to `on_error`).
-2. A batch's retry cycle ends without a result. A retry cycle is the first `45`s of a batch's retries (or `max_elapsed_retry_time`, when that is shorter).
+2. All remaining batches are waiting for retries scheduled at or beyond this call's deadline.
 3. `45`s pass after the `flush()` call.
 
-A batch that is still failing after its retry cycle keeps retrying in the background, inside the queued `max_elapsed_retry_time` budget (`300.0`s default). The `45`s cycle matches the Go, Java and .NET SDKs. It is not a configuration option.
+An open client keeps retrying retained batches in the background. Each batch keeps its original `max_elapsed_retry_time` budget (`300.0`s by default).
 
 ### Non-final and final `on_error` reports
 
 Every error that `on_error` receives has a `final` field:
 
-- **Non-final (`final=False`, `outcome='retrying'`)**: When a batch's retry cycle ends, or `flush()` returns, while the batch has at least one failed attempt and is still pending, `on_error` receives the latest failure of that batch. The error is the same object that the failed attempt raised (for example an `APIError` with `status` and `status_text`, or a `requests.Timeout`), with `final=False`, `outcome='retrying'`, `reason`, and `attempts` set. The SDK keeps the batch and retries it in the background. Each batch gets at most one non-final report. A batch without a failed attempt gets no report.
+- **Non-final (`final=False`, `outcome='retrying'`)**: When a batch's retry cycle ends, or `flush()` returns, while the batch has at least one failed attempt and is still pending, `on_error` receives the latest failure of that batch. The report preserves the type of the failed attempt (for example an `APIError` with `status` and `status_text`, or a `requests.Timeout`), with `final=False`, `outcome='retrying'`, `reason`, `attempts`, and `elapsed` (seconds since the first attempt) set. The SDK keeps the batch and retries it in the background. A later flush can report a newer failed attempt for that batch. Each failed attempt gets at most one non-final report. A batch without a failed attempt gets no report.
 - **Final (`final=True`)**: When the batch fails for good, `on_error` receives exactly one final report: a terminal error (`outcome='terminal'`), an exhausted budget (`RetryExhaustedError`, `outcome='retry_exhausted'`), or a stop by `join()`/`shutdown()` (`RetryAbortedError`, `outcome='aborted'`). A batch that is delivered after a non-final report gets no further report.
+
+Queued clients run `on_error` on a single SDK thread. The SDK queues the report before returning from `flush()`; a blocked callback delays later callbacks. Each callback receives its own copy of the events. The five-second join budget includes the wait for callbacks. If the budget expires, queued reports can still run while the process is alive.
 
 Count a batch as lost only after its final report. Use non-final reports for alerts and logs.
 
@@ -246,7 +248,7 @@ Count a batch as lost only after its final report. Use non-final reports for ale
 
 ### `APIError.status_text`
 
-`APIError` and the errors that extend it (the HTTP form of `RetryExhaustedError`, `RetryableLaterError`, and `HTTPRetryAbortedError`) have a new `status_text` field: the HTTP status text, for example `'Service Unavailable'`. The SDK uses the server's reason phrase, or the standard text for the status code when the server sends none. The other fields keep their meaning: `message` is the server's message from the response body, and `reason` is the SDK retry reason, for example `'server-503'`. `str(error)` now includes the status text, for example `[rudderstack] unavailable: ingestion paused (503 Service Unavailable)`.
+`APIError` and the errors that extend it (the HTTP form of `RetryExhaustedError`, `RetryableLaterError`, and `HTTPRetryAbortedError`) have a new `status_text` field: the HTTP status text, for example `'Service Unavailable'`. The SDK uses the server's reason phrase, or the standard text for the status code when the server sends none. The other fields keep their meaning: `message` is the server's message from the response body, and `reason` is the SDK retry reason, for example `'server-503'`. The SDK reads at most 64 KiB of an error response for diagnostics. `str(error)` now includes the status text, for example `[rudderstack] unavailable: ingestion paused (503 Service Unavailable)`.
 
 ### Before (2.x)
 

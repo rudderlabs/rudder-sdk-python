@@ -106,11 +106,15 @@ Retries are enforced for transient delivery failures across both queued backgrou
 
 - **Failure details**: `APIError` carries `status` (for example `503`), `status_text` (for example `'Service Unavailable'`), and the server's `code` and `message` from the response body. `reason` is the SDK retry reason (for example `'server-503'`), separate from the server's `message`. Retry results also carry `outcome` and `attempts`.
 
+For HTTP errors, the SDK uses at most the first 64 KiB of the response body for diagnostics. The status and retry headers still determine the outcome.
+
 ### Flush and shutdown
 
-In queued mode, `flush()` returns when the queue is empty and every batch has a result, when a batch's retry cycle ends without a result, or after `45`s, whichever comes first. A retry cycle is the first `45`s of a batch's retries. A batch that is still failing keeps retrying in the background inside `max_elapsed_retry_time` (`300`s default). The `45`s cycle matches the Go, Java and .NET SDKs.
+In queued mode, `flush()` waits up to 45 seconds. It can return earlier when every event has a result, or when all remaining batches are waiting for retries scheduled outside that deadline. The open client continues retrying within its original elapsed budget (`300` seconds by default).
 
-Each error passed to `on_error` has a `final` field. When a batch's retry cycle ends, or `flush()` returns, while the batch has a failed attempt and is still pending, `on_error` receives that latest failure with `final=False` and `outcome='retrying'`; the SDK keeps retrying the batch. If the batch is not delivered, `on_error` later receives exactly one report with `final=True` (a terminal error, `RetryExhaustedError`, or `RetryAbortedError`). Count a batch as lost only after its final report.
+When a retry cycle ends or `flush()` returns with a failed attempt pending, the SDK queues the latest failure with `final=False`, `outcome='retrying'`, the attempt count, and elapsed seconds since the first attempt. A later flush reports only a newer failure for that batch. A terminal failure, exhausted budget, or shutdown drop produces one final error. Treat a batch as lost only after its final report.
+
+Queued clients invoke `on_error` in order on one SDK thread. Each report includes an independent copy of the events. A slow callback delays later reports. The foreground wait and shutdown limits still apply.
 
 `shutdown()` calls `flush()` and then `join()`. `join()` stops the background retries and reports each undelivered batch to `on_error` once, as `RetryAbortedError`. The error has `last_error` (the last failure, or `None` for events that were never sent), `reason`, and `attempts`. After an HTTP failure the error is also an `APIError` with `status` and `status_text`. `shutdown()` takes at most one retry cycle plus a `5`s join margin. The SDK never exits the process or changes its exit code; use `on_error` to decide the exit code of your application.
 
