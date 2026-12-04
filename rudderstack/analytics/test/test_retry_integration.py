@@ -227,6 +227,20 @@ def test_retryable_statuses_retry_with_exact_reason_and_succeed(status):
     assert HEADER_RETRY_ATTEMPT not in recorded[0]['headers']
     assert recorded[1]['headers'][HEADER_RETRY_ATTEMPT] == '1'
     assert recorded[1]['headers'][HEADER_RETRY_REASON] == f'server-{status}'
+    assert recorded[1]['body']['batch'] == recorded[0]['body']['batch']
+
+
+def test_large_error_body_uses_only_the_first_64_kib_for_diagnostics():
+    from rudderstack.analytics.request import post
+
+    prefix = b'x' * 65536
+    with fake_dataplane([(429, {'Retry-After': '8'}, prefix + b'private-tail')]) as (url, _):
+        with pytest.raises(APIError) as raised:
+            post('test-key', host=url, batch=[])
+
+    assert raised.value.status == 429
+    assert raised.value.retry_after == 8
+    assert raised.value.message == prefix.decode()
 
 
 def test_queued_429_pauses_write_key_scope_without_burning_other_batch_attempts():

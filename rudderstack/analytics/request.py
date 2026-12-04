@@ -26,6 +26,7 @@ from rudderstack.analytics.version import VERSION
 from rudderstack.analytics.utils import remove_trailing_slash
 
 _deadline_local = threading.local()
+_MAX_DIAGNOSTIC_BYTES = 64 * 1024
 
 
 def _compute_active_step_timeout():
@@ -308,7 +309,11 @@ def _handle_response(
     finally:
         close = getattr(res, 'close', None)
         if callable(close):
-            close()
+            try:
+                close()
+            except Exception as error:
+                log.debug('response close failed after status %s: %s',
+                          status_code, _sanitize_text(str(error), write_key))
 
     raise APIError(
         status_code,
@@ -341,7 +346,16 @@ def _drain_response_body(
     try:
         _check_unbuffered_deadline(raw, fp_raw, body_deadline, clock_fn)
         with _deadline_scope(body_deadline, per_read_timeout, clock_fn):
-            _ = res.content
+            if 200 <= status_code < 300:
+                _ = res.content
+            else:
+                prefix = bytearray()
+                for chunk in res.iter_content(chunk_size=8192):
+                    prefix.extend(chunk[:_MAX_DIAGNOSTIC_BYTES - len(prefix)])
+                    if len(prefix) == _MAX_DIAGNOSTIC_BYTES:
+                        break
+                # Leave an unread stream unconsumed so Response.close closes it.
+                res._content = bytes(prefix)
         return False
     except Exception as error:
         _discard_unread_stream(res, raw)
@@ -355,7 +369,9 @@ def _drain_response_body(
 
 def _drain_eager_body(res, status_code, write_key, log):
     try:
-        _ = res.content
+        content = res.content
+        if isinstance(res, Response) and not 200 <= status_code < 300:
+            res._content = content[:_MAX_DIAGNOSTIC_BYTES]
         return False
     except Exception as error:
         log.debug(
