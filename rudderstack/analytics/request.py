@@ -167,9 +167,14 @@ def post(
     retry_headers=None,
     deadline=None,
     clock_fn=time.monotonic,
+    _on_status=None,
     **kwargs,
 ):
-    """Post `kwargs` to the RudderStack batch API."""
+    """Post `kwargs` to the RudderStack batch API.
+
+    `_on_status(status_code)` is internal: it runs once the status line has
+    arrived, before the response body is read.
+    """
     if not isinstance(host, str) or not host.strip():
         raise ValueError('host (data plane URL) must be a non-empty string')
     log = logging.getLogger('rudderstack')
@@ -221,6 +226,7 @@ def post(
         body_deadline=body_deadline,
         per_read_timeout=read_timeout,
         clock_fn=clock_fn,
+        on_status=_on_status,
     )
 
 
@@ -273,9 +279,14 @@ def _handle_response(
     body_deadline=None,
     per_read_timeout=None,
     clock_fn=time.monotonic,
+    on_status=None,
 ):
     try:
         status_code = res.status_code
+        if on_status is not None:
+            # A 2xx status line is the server's acceptance, even when the body
+            # read stalls or fails afterwards (SDK-HTTP-RETRY-020).
+            on_status(status_code)
         body_read_failed = _drain_response_body(
             res,
             status_code,

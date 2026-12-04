@@ -561,7 +561,9 @@ def test_shutdown_reports_background_retry_and_unsent_batches_once(short_cycle):
     assert sent >= 2
     non_final, final = _split_reports(errors)
     # e1 failed in its cycle: one non-final report, then one final report.
-    assert [ids for _, ids in non_final] == [['e1']]
+    assert non_final and all(ids == ['e1'] for _, ids in non_final)
+    attempts = [e.attempts for e, _ in non_final]
+    assert attempts == sorted(set(attempts))
     assert non_final[0][0].outcome == 'retrying'
     by_id = {ids[0]: err for err, ids in final}
     assert len(final) == 3
@@ -620,7 +622,7 @@ def test_shutdown_reports_a_stuck_request_once_and_never_again(short_cycle):
         client.shutdown()
         shutdown_elapsed = time.monotonic() - start
 
-        assert len(errors) == 2
+        assert _wait_until(lambda: len(errors) == 2)
         release.set()
         consumer = client.consumers[0]
         consumer.join(5.0)
@@ -668,13 +670,14 @@ def test_throwing_on_error_is_called_once_per_batch_and_never_escapes(short_cycl
         client.track('user-1', 'Second', message_id='m2')
         client.flush()
         # The cycle end reported m1 as non-final; the raise changed nothing.
-        assert calls == [(False, ['m1'])]
+        assert _wait_until(lambda: bool(calls))
+        assert all(not final and ids == ['m1'] for final, ids in calls)
         client.shutdown()
         client.join()
 
     # One final report per batch, even though every callback raised.
     assert sorted(ids for final, ids in calls if final) == [['m1'], ['m2']]
-    assert [ids for final, ids in calls if not final] == [['m1']]
+    assert all(ids == ['m1'] for final, ids in calls if not final)
     assert all(not c.is_alive() for c in client.consumers)
     assert client.queue.unfinished_tasks == 0
 
@@ -800,7 +803,9 @@ def test_concurrent_workers_keep_their_own_cycle_deadline(short_cycle):
     attempts = [r['headers'].get(HEADER_RETRY_ATTEMPT) for r in failing]
     assert attempts == [None] + [str(n) for n in range(1, len(failing))]
     non_final, final = _split_reports(errors)
-    assert [ids for _, ids in non_final] == [['failing']]
+    assert non_final and all(ids == ['failing'] for _, ids in non_final)
+    attempts = [e.attempts for e, _ in non_final]
+    assert attempts == sorted(set(attempts))
     assert len(final) == 1
     assert isinstance(final[0][0], HTTPRetryAbortedError)
     assert final[0][1] == ['failing']
@@ -865,13 +870,13 @@ def test_non_final_report_then_exactly_one_final_when_the_budget_ends(short_cycl
 
 def test_flush_return_reports_nothing_for_a_batch_without_a_failed_attempt(
         short_cycle):
-    short_cycle(0.5)
+    short_cycle(3)
+    entered, release = Event(), Event()
 
     def respond(_index, body, handler):
         if body['batch'][0]['messageId'] == 'slow':
-            time.sleep(0.45)
-        else:
-            time.sleep(0.3)
+            entered.set()
+            assert release.wait(5)
         _reply(handler, 200, {})
 
     errors = []
@@ -888,16 +893,21 @@ def test_flush_return_reports_nothing_for_a_batch_without_a_failed_attempt(
         try:
             client.track('user-1', 'Fast', message_id='fast')
             client.track('user-1', 'Slow', message_id='slow')
+            assert entered.wait(2)
+            # The worker has three seconds for its request. Bound this caller's
+            # wait independently and release the response only after it returns.
+            client._retry_cycle_time = 0.05
             start = time.monotonic()
             client.flush()
             elapsed = time.monotonic() - start
             pending_at_return = client.queue.unfinished_tasks
+            release.set()
             assert _wait_until(lambda: client.queue.unfinished_tasks == 0)
         finally:
+            release.set()
             client.shutdown()
 
-    # flush() hit its 0.5s limit while 'slow' was in its first attempt.
-    assert 0.45 <= elapsed < 0.7
+    assert elapsed < 1
     assert pending_at_return == 1
     assert errors == []
     assert len(recorded) == 2
@@ -934,13 +944,153 @@ def test_flush_return_reports_a_mid_cycle_failure_once(short_cycle):
         client.flush()
         # 'second' started at about 0.3s, so its cycle runs to about 0.9s.
         # flush() returned at 0.6s and reported its failure as non-final.
+        assert _wait_until(lambda: bool(errors))
         reports_at_return = _split_reports(errors)
         time.sleep(0.6)  # past the cycle end of 'second'
         client.shutdown()
 
     assert [ids for _, ids in reports_at_return[0]] == [['second']]
     non_final, final = _split_reports(errors)
-    # The cycle end did not report 'second' a second time.
-    assert [ids for _, ids in non_final] == [['second']]
+    assert all(ids == ['second'] for _, ids in non_final)
+    attempts = [e.attempts for e, _ in non_final]
+    assert attempts == sorted(set(attempts))
     assert [ids for _, ids in final] == [['second']]
     assert final[0][0].outcome == 'aborted'
+
+
+def test_join_claims_collected_and_split_events(monkeypatch, short_cycle):
+    short_cycle(1, join_timeout=0.05)
+    entered, release = Event(), Event()
+    calls, final = [], []
+
+    def upload(*args, batch, **kwargs):
+        calls.append([event['messageId'] for event in batch])
+        if len(batch) > 1:
+            raise _api_error(413)
+        entered.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr('rudderstack.analytics.consumer.post', upload)
+    client = Client('wk', host='http://localhost', upload_size=2, upload_interval=10,
+                    on_error=lambda err, batch: final.extend(e['messageId'] for e in batch))
+    try:
+        for mid in ['left', 'right']:
+            client.track('u', 'split', message_id=mid)
+        assert entered.wait(2)
+        client.join()
+        assert client.queue.unfinished_tasks == 0
+        assert _wait_until(lambda: final == ['left', 'right'])
+    finally:
+        release.set()
+        client.consumers[0].join(2)
+    assert calls == [['left', 'right'], ['left']]
+    assert final == ['left', 'right']
+
+    client = Client('wk', host='http://localhost', upload_size=2, upload_interval=30,
+                    on_error=lambda err, batch: final.extend(e['messageId'] for e in batch))
+    client.track('u', 'collect', message_id='collected')
+    assert _wait_until(client.queue.empty)
+    client.join()
+    assert final[-1] == 'collected'
+    assert client.queue.unfinished_tasks == 0
+    assert len(calls) == 2
+
+
+def test_join_during_successful_response_body_read(monkeypatch, short_cycle):
+    entered, release = Event(), Event()
+    errors = []
+
+    def hold_body(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return False
+
+    monkeypatch.setattr('rudderstack.analytics.request._drain_response_body', hold_body)
+    short_cycle(1, join_timeout=0.05)
+    with stalled_body_server(b'HTTP/1.1 200 OK') as (url, connections):
+        client = Client('wk', host=url, upload_size=1, on_error=lambda e, b: errors.append(e))
+        try:
+            client.track('u', 'accepted')
+            assert entered.wait(2)
+            client.join()
+            assert client.queue.unfinished_tasks == 0
+        finally:
+            release.set()
+            client.consumers[0].join(2)
+        assert len(connections) == 1
+        assert errors == []
+
+
+def test_blocked_callback_preserves_order_and_retry_payload(monkeypatch, short_cycle):
+    entered, release = Event(), Event()
+    calls, reports = [], []
+
+    def callback(err, batch):
+        reports.append((err.final, batch[0]['messageId']))
+        batch[0]['messageId'] = 'edited'
+        batch.clear()
+        if not err.final:
+            entered.set()
+            assert release.wait(5)
+
+    def send(*args, batch, **kwargs):
+        calls.append(batch[0]['messageId'])
+        raise _api_error(503 if len(calls) == 1 else 401)
+
+    monkeypatch.setattr('rudderstack.analytics.consumer.post', send)
+    short_cycle(0.1, join_timeout=0.1)
+    client = Client('wk', host='http://localhost', upload_size=1, on_error=callback,
+                    retry_config=RetryConfig(base_delay=0.3, jitter_ratio=0))
+    try:
+        client.track('u', 'retry', message_id='stable')
+        caller = Thread(target=client.flush)
+        caller.start()
+        assert entered.wait(2)
+        caller.join(1)
+        assert not caller.is_alive()
+        assert _wait_until(lambda: client.queue.unfinished_tasks == 0)
+        client.join()
+        assert reports == [(False, 'stable')]
+        assert calls == ['stable', 'stable']
+    finally:
+        release.set()
+    assert _wait_until(lambda: reports == [(False, 'stable'), (True, 'stable')])
+
+
+def test_reports_new_attempts_once_with_elapsed_seconds():
+    from queue import Queue
+    from rudderstack.analytics.consumer import Consumer
+
+    clock = FakeClock(12)
+    reports = []
+    consumer = Consumer(Queue(), 'wk', host='http://localhost', clock_fn=clock,
+                        on_error=lambda error, batch: reports.append(error))
+    progress = consumer._inflight = RetryProgress(batch=[{'messageId': 'm1'}])
+    progress.first_attempt_at = 10
+    progress.record_failure(_api_error(503), 'server-503', None, 1)
+    consumer.report_retrying()
+    consumer.report_retrying()
+    clock.now += 3
+    progress.record_failure(requests.Timeout(), 'client-timeout', None, 2)
+    consumer.report_retrying()
+    assert [(e.reason, e.attempts, e.elapsed) for e in reports] == [
+        ('server-503', 1, 2), ('client-timeout', 2, 5)]
+
+
+def test_error_closing_an_accepted_response_never_resends(monkeypatch):
+    sends = []
+    errors = []
+
+    def send(*args, _on_status, **kwargs):
+        sends.append(kwargs['batch'][0]['messageId'])
+        _on_status(200)
+        raise requests.ConnectionError('failed closing response')
+
+    monkeypatch.setattr('rudderstack.analytics.consumer.post', send)
+    client = Client('wk', host='http://localhost', upload_size=1,
+                    on_error=lambda e, b: errors.append(e))
+    client.track('u', 'accepted', message_id='accepted')
+    client.shutdown()
+    assert sends == ['accepted']
+    assert errors == []
+    assert client.queue.unfinished_tasks == 0

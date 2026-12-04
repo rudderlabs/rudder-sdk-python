@@ -612,27 +612,46 @@ class RetryProgress:
 
     execute_with_retry updates it after each failed attempt and calls
     `on_cycle_end` once, when the first retry cycle ends before the send
-    finishes. The consumer reads it to report a batch dropped by shutdown.
+    finishes. The consumer reads it from other threads to report the latest
+    failure (flush() return, shutdown), so each failure is stored as one
+    tuple that a reader always sees whole.
     """
 
     def __init__(self, batch=None, on_cycle_end=None):
         self.batch = batch
         self.started_at = None
-        self.attempts = 0
-        self.last_error = None
-        self.reason = None
-        self.retry_after = None
+        # Start of the first attempt; the non-final report's `elapsed` uses it.
+        self.first_attempt_at = None
+        self._latest = (None, None, None, 0)
         self.cycle_ended = False
-        # True once on_error got the non-final (retrying) report.
-        self.retrying_reported = False
+        # Attempt number of the failure that on_error last got as non-final.
+        self.reported_attempt = 0
         self._on_cycle_end = on_cycle_end
 
+    @property
+    def last_error(self):
+        return self._latest[0]
+
+    @property
+    def reason(self):
+        return self._latest[1]
+
+    @property
+    def retry_after(self):
+        return self._latest[2]
+
+    @property
+    def attempts(self):
+        return self._latest[3]
+
+    def latest(self):
+        """Return (last_error, reason, retry_after, attempts) of one failure."""
+        return self._latest
+
     def record_failure(self, exc, reason, retry_after, attempts):
-        # Replace every field, so a later failure never reports an older status.
-        self.last_error = exc
-        self.reason = reason
-        self.retry_after = retry_after
-        self.attempts = attempts
+        # Replace every field at once, so a later failure never reports an
+        # older status and a reader never mixes two failures.
+        self._latest = (exc, reason, retry_after, attempts)
 
     def end_cycle(self):
         if self.cycle_ended:
@@ -643,12 +662,13 @@ class RetryProgress:
 
     def aborted_error(self, now):
         started_at = self.started_at if self.started_at is not None else now
+        last_error, reason, retry_after, attempts = self._latest
         return make_retry_aborted_error(
-            self.last_error,
-            reason=self.reason,
-            attempts=self.attempts,
+            last_error,
+            reason=reason,
+            attempts=attempts,
             elapsed=now - started_at,
-            retry_after=self.retry_after,
+            retry_after=retry_after,
         )
 
 
@@ -893,6 +913,7 @@ def execute_with_retry(
     jitter_fn=random.random,
     cycle_time=None,
     progress=None,
+    abort_check=None,
 ):
     """Run an HTTP batch send with shared classification, Retry-After, and budgets.
 
@@ -901,6 +922,8 @@ def execute_with_retry(
     cannot start before the cycle deadline, `progress.end_cycle()` runs once
     and the retries continue inside the elapsed budget. A RetryAbortedError
     from `sleep_fn` becomes a RetryAbortedError that carries the last failure.
+    When `abort_check()` returns True before an attempt, that attempt does
+    not start and the same RetryAbortedError is raised.
     """
     validated = config.validated(profile=profile)
     invoke_send = _build_deadline_sender(send_fn)
@@ -943,6 +966,9 @@ def execute_with_retry(
                 elapsed=now - started_at,
                 retry_after=last_retry_after,
             )
+        # A stopped consumer never starts another attempt.
+        if abort_check is not None and abort_check():
+            raise progress.aborted_error(now)
         # A retry that wakes up late never starts an attempt inside the cycle.
         cycle.end_before(now)
 
@@ -952,6 +978,7 @@ def execute_with_retry(
         )
         if attempts == 0:
             first_attempt_at = now
+            progress.first_attempt_at = now
             retry_headers = None
         else:
             retry_headers = build_retry_headers(
