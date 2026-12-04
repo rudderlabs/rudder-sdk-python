@@ -622,6 +622,7 @@ class RetryProgress:
         self.started_at = None
         # Start of the first attempt; the non-final report's `elapsed` uses it.
         self.first_attempt_at = None
+        self.started_attempts = 0
         self._latest = (None, None, None, 0)
         self.cycle_ended = False
         # Attempt number of the failure that on_error last got as non-final.
@@ -663,10 +664,12 @@ class RetryProgress:
     def aborted_error(self, now):
         started_at = self.started_at if self.started_at is not None else now
         last_error, reason, retry_after, attempts = self._latest
+        if getattr(last_error, 'outcome', None) == 'terminal':
+            return last_error
         return make_retry_aborted_error(
             last_error,
             reason=reason,
-            attempts=attempts,
+            attempts=max(attempts, self.started_attempts),
             elapsed=now - started_at,
             retry_after=retry_after,
         )
@@ -988,6 +991,7 @@ def execute_with_retry(
                 reason=last_reason or 'client-unknown',
             )
         last_attempt_at = now
+        progress.started_attempts = attempts + 1
 
         try:
             return invoke_send(effective_timeout, retry_headers, attempt_deadline)

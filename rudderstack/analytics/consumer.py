@@ -20,6 +20,7 @@ from rudderstack.analytics.retry import (
     RetryAbortedError,
     RetryConfig,
     RetryProgress,
+    classify_exception,
     execute_with_retry,
 )
 from rudderstack.analytics.utils import remove_trailing_slash
@@ -239,12 +240,20 @@ class Consumer(Thread):
                 self._complete(len(batch))
         return True
 
-    def _received_status(self, progress, status):
-        if 200 <= status < 300:
-            with self._inflight_lock:
-                if self._inflight is progress:
-                    self._inflight = None
-                    self._complete(len(progress.batch))
+    def _received_status(self, progress, error):
+        with self._inflight_lock:
+            if self._inflight is not progress:
+                return
+            if error is None:
+                self._inflight = None
+                self._complete(len(progress.batch))
+            else:
+                decision = classify_exception(error)
+                error.reason = decision.reason
+                error.attempts = progress.started_attempts
+                if decision.classification == 'terminal':
+                    error.outcome = 'terminal'
+                progress.record_failure(error, decision.reason, error.retry_after, error.attempts)
 
     def report_retrying(self):
         """Publish the latest failed attempt once while the batch is retained."""
@@ -253,7 +262,8 @@ class Consumer(Thread):
             if progress is None:
                 return
             error, reason, _, attempts = progress.latest()
-            if error is None or attempts == progress.reported_attempt:
+            if (error is None or getattr(error, 'outcome', None) == 'terminal'
+                    or attempts == progress.reported_attempt):
                 return
             progress.reported_attempt = attempts
             # Keep the error stored for shutdown independent of application code.
@@ -363,11 +373,10 @@ class Consumer(Thread):
 
         accepted = False
 
-        def received_status(status):
+        def received_status(status, error=None):
             nonlocal accepted
-            if 200 <= status < 300:
-                accepted = True
-                self._received_status(progress, status)
+            accepted = 200 <= status < 300
+            self._received_status(progress, error)
 
         def send_once(effective_timeout, retry_headers, deadline=None):
             call_kwargs = {

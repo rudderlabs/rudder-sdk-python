@@ -173,8 +173,7 @@ def post(
 ):
     """Post `kwargs` to the RudderStack batch API.
 
-    `_on_status(status_code)` is internal: it runs once the status line has
-    arrived, before the response body is read.
+    `_on_status` publishes the status and any HTTP error before the body is read.
     """
     if not isinstance(host, str) or not host.strip():
         raise ValueError('host (data plane URL) must be a non-empty string')
@@ -284,10 +283,17 @@ def _handle_response(
 ):
     try:
         status_code = res.status_code
+        accepted = 200 <= status_code < 300
+        if not accepted:
+            res_headers = getattr(res, 'headers', None) or {}
+            retry_after = parse_retry_after_header(res_headers)
+            status_text = _sanitize_text(
+                http_status_text(status_code, getattr(res, 'reason', None)), write_key
+            )
         if on_status is not None:
-            # A 2xx status line is the server's acceptance, even when the body
-            # read stalls or fails afterwards (SDK-HTTP-RETRY-020).
-            on_status(status_code)
+            error = None if accepted else APIError(
+                status_code, 'unknown', '', retry_after=retry_after, status_text=status_text)
+            on_status(status_code, error)
         body_read_failed = _drain_response_body(
             res,
             status_code,
@@ -297,14 +303,9 @@ def _handle_response(
             per_read_timeout=per_read_timeout,
             clock_fn=clock_fn,
         )
-        if 200 <= status_code < 300:
+        if accepted:
             log.debug('data uploaded successfully')
             return res
-        res_headers = getattr(res, 'headers', None) or {}
-        retry_after = parse_retry_after_header(res_headers)
-        status_text = _sanitize_text(
-            http_status_text(status_code, getattr(res, 'reason', None)), write_key
-        )
         code, message = _extract_error_payload(res, write_key, body_read_failed, log)
     finally:
         close = getattr(res, 'close', None)

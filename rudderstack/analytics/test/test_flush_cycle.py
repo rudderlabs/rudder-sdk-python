@@ -1094,3 +1094,85 @@ def test_error_closing_an_accepted_response_never_resends(monkeypatch):
     assert sends == ['accepted']
     assert errors == []
     assert client.queue.unfinished_tasks == 0
+
+
+@pytest.mark.parametrize('status,phrase,expected_outcome', [
+    (401, 'Key disabled', 'terminal'), (429, 'Slow down', 'aborted'),
+])
+def test_join_preserves_rejection_headers_while_body_is_pending(
+        monkeypatch, short_cycle, status, phrase, expected_outcome):
+    body_entered, release = Event(), Event()
+    reports = []
+
+    def hold_body(*args, **kwargs):
+        body_entered.set()
+        assert release.wait(5)
+        return True
+
+    def respond(_index, _body, handler):
+        _reply(handler, status, phrase=phrase, headers={'Retry-After': '8'})
+
+    monkeypatch.setattr('rudderstack.analytics.request._drain_response_body', hold_body)
+    short_cycle(1.0, join_timeout=0.05)
+    with threaded_dataplane(respond) as (url, requests_seen):
+        client = Client('wk', host=url, upload_size=1, on_error=lambda err, _: reports.append(err))
+        try:
+            client.track('user', 'rejected')
+            assert body_entered.wait(2)
+            client.join()
+            assert _wait_until(lambda: len(reports) == 1)
+            err = reports[0]
+            assert err.final and err.outcome == expected_outcome
+            assert (err.status, err.status_text, err.attempts, err.retry_after) == (status, phrase, 1, 8)
+        finally:
+            release.set()
+            client.consumers[0].join(2)
+        assert len(requests_seen) == len(reports) == 1
+
+
+def test_pending_error_callbacks_bound_event_admission(monkeypatch, short_cycle):
+    entered, release = Event(), Event()
+    reports = []
+
+    def reject(*args, **kwargs):
+        raise _api_error(401)
+
+    def callback(err, batch):
+        reports.append(batch[0]['messageId'])
+        batch.clear()
+        entered.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr('rudderstack.analytics.consumer.post', reject)
+    short_cycle(0.1, join_timeout=0.1)
+    client = Client('wk', host='http://localhost', max_queue_size=2, upload_size=1, on_error=callback)
+    try:
+        assert client.track('u', 'first', message_id='first')[0]
+        assert entered.wait(1)
+        assert _wait_until(lambda: client.queue.unfinished_tasks == 0)
+        assert client.track('u', 'second', message_id='second')[0]
+        assert _wait_until(lambda: client.queue.unfinished_tasks == 0)
+        assert all(not client.track('u', 'full')[0] for _ in range(50))
+        release.set()
+        client.flush()
+        assert reports == ['first', 'second']
+        assert client.track('u', 'after', message_id='after')[0]
+    finally:
+        release.set()
+        client.shutdown()
+    assert reports == ['first', 'second', 'after']
+
+
+def test_shutdown_with_zero_workers_reports_unsent_events_once():
+    reports = []
+    client = Client('wk', host='http://localhost', thread=0,
+                    on_error=lambda err, batch: reports.append((err, batch)))
+    assert client.track('u', 'unsent', message_id='unsent')[0]
+    client.shutdown()
+    client.join()
+    assert not client.track('u', 'stopped')[0]
+    assert client.queue.unfinished_tasks == 0
+    assert len(reports) == 1
+    error, batch = reports[0]
+    assert error.final and error.attempts == 0
+    assert [event['messageId'] for event in batch] == ['unsent']

@@ -49,13 +49,21 @@ class _ErrorNotifier:
         self.thread = None
         self.lock = Lock()
         self.closed = False
+        self.pending_events = 0
 
     def submit(self, error, batch):
         with self.lock:
             if self.thread is None:
                 self.thread = Thread(target=self._run, name='rudderstack-on-error', daemon=True)
                 self.thread.start()
+            self.pending_events += len(batch)
             self.reports.put((error, batch))
+
+    def at_capacity(self, delivery_queue):
+        # A failed batch enters the report queue before its delivery tasks end.
+        with self.lock, delivery_queue.mutex:
+            return (delivery_queue.maxsize > 0 and
+                    delivery_queue.unfinished_tasks + self.pending_events >= delivery_queue.maxsize)
 
     def _run(self):
         while True:
@@ -63,12 +71,18 @@ class _ErrorNotifier:
             try:
                 if report is None:
                     return
+                # The application may change the batch in its callback.
+                count = len(report[1])
                 self.callback(*report)
             except Exception as exc:
                 self.log.error('error in on_error callback: %s',
                                _sanitize_text(str(exc), self.write_key))
             finally:
+                if report is not None:
+                    with self.lock:
+                        self.pending_events -= count
                 self.reports.task_done()
+                del report
 
     def wait(self, deadline):
         if self.thread is current_thread():
@@ -473,6 +487,8 @@ class Client(object):
             with self._enqueue_lock:
                 if self._stopped:
                     return False, msg
+                if self._notifier and self._notifier.at_capacity(self.queue):
+                    raise queue.Full
                 self.queue.put(msg, block=False)
             self.log.debug('enqueued %s.', msg['type'])
             return True, msg
@@ -624,9 +640,9 @@ class Client(object):
         failure. join() waits at most a few seconds for the threads.
         """
         # sync_mode has no consumers (None); shutdown() must not raise there.
-        consumers = list(self.consumers or [])
-        if not consumers:
+        if self.consumers is None:
             return
+        consumers = list(self.consumers)
         deadline = time.monotonic() + self._join_timeout
         if not self._join_lock.acquire(timeout=self._join_timeout):
             return

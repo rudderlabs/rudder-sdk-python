@@ -114,7 +114,7 @@ In queued mode, `flush()` waits up to 45 seconds. It can return earlier when eve
 
 When a retry cycle ends or `flush()` returns with a failed attempt pending, the SDK queues the latest failure with `final=False`, `outcome='retrying'`, the attempt count, and elapsed seconds since the first attempt. A later flush reports only a newer failure for that batch. A terminal failure, exhausted budget, or shutdown drop produces one final error. Treat a batch as lost only after its final report.
 
-Queued clients invoke `on_error` in order on one SDK thread. Each report includes an independent copy of the events. A slow callback delays later reports. The foreground wait and shutdown limits still apply.
+Queued clients invoke `on_error` in order on one SDK thread. Each report includes an independent copy of the events. A slow callback delays later reports. When `max_queue_size` is positive, queued delivery work and pending callbacks count toward admission. Event calls return `(False, message)` when the client is full. The foreground wait and shutdown limits still apply.
 
 `shutdown()` calls `flush()` and then `join()`. `join()` stops the background retries and reports each undelivered batch to `on_error` once, as `RetryAbortedError`. The error has `last_error` (the last failure, or `None` for events that were never sent), `reason`, and `attempts`. After an HTTP failure the error is also an `APIError` with `status` and `status_text`. `shutdown()` takes at most one retry cycle plus a `5`s join margin. The SDK never exits the process or changes its exit code; use `on_error` to decide the exit code of your application.
 
