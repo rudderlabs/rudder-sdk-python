@@ -1,7 +1,7 @@
 import json
 import logging
 from queue import Empty
-from threading import Event, Thread
+from threading import Event, Lock, RLock, Thread
 import time
 from urllib.parse import urlsplit, urlunsplit
 
@@ -14,9 +14,11 @@ from rudderstack.analytics.retry import (
     APIError,
     CooldownRegistry,
     DEFAULT_MAX_RETRIES,
+    DEFAULT_RETRY_CYCLE_TIME,
     PROFILE_QUEUED,
     RetryAbortedError,
     RetryConfig,
+    RetryProgress,
     execute_with_retry,
 )
 from rudderstack.analytics.utils import remove_trailing_slash
@@ -49,6 +51,15 @@ def _cooldown_scope_url(host):
     )
 
 
+def _mark(error, **fields):
+    """Set report fields on an error; skip errors that refuse attributes."""
+    for name, value in fields.items():
+        try:
+            setattr(error, name, value)
+        except (AttributeError, TypeError):
+            pass
+
+
 class Consumer(Thread):
     """Consumes the messages from the client's queue."""
 
@@ -70,8 +81,16 @@ class Consumer(Thread):
         cooldown_registry=None,
         clock_fn=time.monotonic,
         jitter_fn=None,
+        retry_cycle_time=DEFAULT_RETRY_CYCLE_TIME,
+        on_cycle_end=None,
     ):
-        """Create a consumer thread."""
+        """Create a consumer thread.
+
+        When a batch's first retry cycle (`retry_cycle_time` seconds) ends
+        before the batch is delivered or fails, the consumer reports the
+        latest failure to `on_error` as non-final and then calls
+        `on_cycle_end`. The batch keeps retrying inside the elapsed budget.
+        """
         Thread.__init__(self)
         # Make consumer a daemon thread so that it doesn't block program exit
         self.daemon = True
@@ -105,6 +124,14 @@ class Consumer(Thread):
         )
         self._clock_fn = clock_fn
         self._jitter_fn = jitter_fn
+        self.retry_cycle_time = retry_cycle_time
+        self._on_cycle_end = on_cycle_end
+        # Guards the in-flight send, which shutdown can claim and report.
+        self._inflight_lock = Lock()
+        self._inflight = None
+        # Serializes on_error calls for this consumer, so a non-final report
+        # from flush() never arrives after the batch's final report.
+        self._report_lock = RLock()
 
     def run(self):
         """Runs the consumer."""
@@ -158,11 +185,16 @@ class Consumer(Thread):
 
     def _upload_batch(self, batch):
         """Upload a batch, splitting on HTTP 413 when multiple items are present."""
+        progress = RetryProgress(batch=batch, on_cycle_end=self._cycle_ended)
+        with self._inflight_lock:
+            self._inflight = {'progress': progress, 'claimed': False}
         try:
             self.request(batch)
-            return True
-        except APIError as e:
-            if e.status == 413 and len(batch) > 1:
+        except Exception as e:
+            if self._finish_inflight():
+                # Shutdown already reported this batch as dropped.
+                return False
+            if isinstance(e, APIError) and e.status == 413 and len(batch) > 1:
                 self.log.warning(
                     'batch rejected with 413; splitting %d items', len(batch)
                 )
@@ -170,10 +202,76 @@ class Consumer(Thread):
             self.log.error('error uploading: %s', e)
             self._notify_on_error(e, batch)
             return False
-        except Exception as e:
-            self.log.error('error uploading: %s', e)
-            self._notify_on_error(e, batch)
+        if self._finish_inflight():
+            self.log.warning(
+                'batch of %d items was delivered after shutdown reported it '
+                'as dropped', len(batch)
+            )
+        return True
+
+    def _cycle_ended(self):
+        """Report the pending failure, then let flush() return."""
+        self.report_retrying()
+        if self._on_cycle_end is not None:
+            self._on_cycle_end()
+
+    def report_retrying(self, blocking=True):
+        """Report the in-flight batch's latest failure as non-final, once.
+
+        Nothing is reported when the batch has no failed attempt yet, already
+        had its non-final report, or was claimed by shutdown. The batch keeps
+        retrying. flush() calls this with blocking=False and skips the report
+        while this consumer is reporting another result.
+        """
+        if not self._report_lock.acquire(blocking=blocking):
             return False
+        try:
+            with self._inflight_lock:
+                inflight = self._inflight
+                if inflight is None or inflight['claimed']:
+                    return False
+                progress = inflight['progress']
+                if progress.last_error is None or progress.retrying_reported:
+                    return False
+                progress.retrying_reported = True
+            error = progress.last_error
+            _mark(error, final=False, outcome='retrying',
+                  reason=progress.reason, attempts=progress.attempts)
+            self.log.warning(
+                'batch of %d items is still retrying after %d attempts: %s',
+                len(progress.batch), progress.attempts, error)
+            self._call_on_error(error, progress.batch)
+            return True
+        finally:
+            self._report_lock.release()
+
+    def _finish_inflight(self):
+        """Clear the in-flight send; return True if shutdown claimed it."""
+        with self._inflight_lock:
+            inflight = self._inflight
+            self._inflight = None
+        return inflight is not None and inflight['claimed']
+
+    def abandon_inflight(self):
+        """Report the in-flight batch as dropped, once, with its last failure.
+
+        Shutdown calls this when the consumer did not stop in time, for
+        example while a request is still waiting for the server. The
+        consumer does not report that batch again.
+        """
+        with self._inflight_lock:
+            inflight = self._inflight
+            if inflight is None or inflight['claimed']:
+                return False
+            inflight['claimed'] = True
+        progress = inflight['progress']
+        error = progress.aborted_error(self._clock_fn())
+        self.log.error('error uploading: %s', error)
+        # No report lock: join() must not wait for a callback on this thread.
+        # The claim already makes this the batch's only final report.
+        _mark(error, final=True)
+        self._call_on_error(error, progress.batch)
+        return True
 
     def _split_and_upload(self, batch):
         if not self.running:
@@ -194,6 +292,12 @@ class Consumer(Thread):
         return left_ok and right_ok
 
     def _notify_on_error(self, error, batch):
+        """Report the batch's final failure to on_error."""
+        _mark(error, final=True)
+        with self._report_lock:
+            self._call_on_error(error, batch)
+
+    def _call_on_error(self, error, batch):
         if not self.on_error:
             return
         # A raising callback must not kill the thread, or flush() hangs.
@@ -240,8 +344,16 @@ class Consumer(Thread):
 
         return items
 
+    def _inflight_progress(self, batch):
+        with self._inflight_lock:
+            inflight = self._inflight
+        if inflight is not None and inflight['progress'].batch is batch:
+            return inflight['progress']
+        return None
+
     def request(self, batch):
         """Attempt to upload the batch under the shared HTTP retry contract."""
+        progress = self._inflight_progress(batch)
 
         def send_once(effective_timeout, retry_headers, deadline=None):
             call_kwargs = {
@@ -269,5 +381,7 @@ class Consumer(Thread):
             scope_key=self._scope_key,
             clock_fn=self._clock_fn,
             sleep_fn=self._sleep,
+            cycle_time=self.retry_cycle_time,
+            progress=progress,
             **extra,
         )

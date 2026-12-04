@@ -60,7 +60,7 @@ client = Client(
 
 `Client` (and the module-level `analytics` API) supports two delivery modes:
 
-- **Queued background mode (`sync_mode=False`, default)**: Events are validated and placed on an in-memory queue (`max_queue_size=10000`) and uploaded in batches by background `Consumer` thread(s). Event calls return `(success, message)` as soon as enqueueing completes, and background delivery errors are reported to `on_error(error, batch)`. Call `flush()` to wait for queued events to drain or `shutdown()` to flush and stop worker threads cleanly before process exit.
+- **Queued background mode (`sync_mode=False`, default)**: Events are validated and placed on an in-memory queue (`max_queue_size=10000`) and uploaded in batches by background `Consumer` thread(s). Event calls return `(success, message)` as soon as enqueueing completes, and background delivery errors are reported to `on_error(error, batch)`. Call `flush()` to wait for queued events to drain, for at most one `45`s retry cycle, or `shutdown()` to flush and stop worker threads before process exit (see [Flush and shutdown](#flush-and-shutdown)).
 - **Synchronous blocking mode (`sync_mode=True`)**: No background worker threads are started. Each event call sends a single-event batch on the calling thread under bounded synchronous retry rules (with a `5s` maximum single retry wait) and raises delivery errors (`APIError`, `RetryableLaterError`, or `RetryExhaustedError`) directly to the caller without calling `on_error`. Catch these exceptions at the call site; `on_error` applies only to queued delivery.
 
 ## Sending Events
@@ -101,8 +101,33 @@ Retries are enforced for transient delivery failures across both queued backgrou
 - **Terminal errors (no retry)**: Known non-retryable client statuses (`400`, `401`, `403`, `404`, `413`, `415`, `422`) and non-`2xx`/`4xx`/`5xx` responses fail immediately as `APIError` without retrying the unchanged payload. In queued mode, HTTP `413` on a multi-event batch recursively splits the batch in half so only oversized individual events are dropped and passed to `on_error`.
 - **Retryable errors**: `429`, `408`, `421`, `425`, unclassified `4xx`, all `5xx` responses, request timeouts, and network connection errors retry with bounded exponential backoff and positive jitter.
 - **Status-first classification**: Once HTTP status and headers arrive, truncated response bodies do not turn a `2xx` or terminal `4xx` response into a transport retry or discard `Retry-After` on a `429`/`5xx` response.
-- **`Retry-After` & `429` cooldown**: Non-negative integer delay-seconds `Retry-After` headers are honored as a delay floor on any retryable status (HTTP-date and invalid values fall back to backoff). In queued mode, `429` responses without a valid `Retry-After` use `rate_limit_fallback_delay` (`30s` default) and always record a `(host, write_key)` scope cooldown so queued batches wait without burning retry attempts or sending early; if an active cooldown exceeds `max_elapsed_retry_time`, pending batches fail to `on_error` as `RetryExhaustedError` immediately without sending or blocking `flush()`/`shutdown()`. If a retry wait is interrupted by shutdown (`join()`), the aborted batch is logged and reported to `on_error` as `RetryAbortedError`.
+- **`Retry-After` & `429` cooldown**: Non-negative integer delay-seconds `Retry-After` headers are honored as a delay floor on any retryable status (HTTP-date and invalid values fall back to backoff). In queued mode, `429` responses without a valid `Retry-After` use `rate_limit_fallback_delay` (`30s` default) and always record a `(host, write_key)` scope cooldown so queued batches wait without burning retry attempts or sending early; if an active cooldown exceeds `max_elapsed_retry_time`, pending batches fail to `on_error` as `RetryExhaustedError` immediately without sending or blocking `flush()`/`shutdown()`. If `join()` or `shutdown()` stops a batch that is still retrying, the batch is logged and reported to `on_error` as `RetryAbortedError` with its last failure.
 - **Retry headers**: Retry attempts (`attempt >= 1`) include `Rsa-Retry-Attempt`, `Rsa-Since-Last-Attempt`, `Rsa-Since-First-Attempt`, and `Rsa-Retry-Reason`. Initial attempts omit these headers.
+
+- **Failure details**: `APIError` carries `status` (for example `503`), `status_text` (for example `'Service Unavailable'`), and the server's `code` and `message` from the response body. `reason` is the SDK retry reason (for example `'server-503'`), separate from the server's `message`. Retry results also carry `outcome` and `attempts`.
+
+### Flush and shutdown
+
+In queued mode, `flush()` returns when the queue is empty and every batch has a result, when a batch's retry cycle ends without a result, or after `45`s, whichever comes first. A retry cycle is the first `45`s of a batch's retries. A batch that is still failing keeps retrying in the background inside `max_elapsed_retry_time` (`300`s default). The `45`s cycle matches the Go, Java and .NET SDKs.
+
+Each error passed to `on_error` has a `final` field. When a batch's retry cycle ends, or `flush()` returns, while the batch has a failed attempt and is still pending, `on_error` receives that latest failure with `final=False` and `outcome='retrying'`; the SDK keeps retrying the batch. If the batch is not delivered, `on_error` later receives exactly one report with `final=True` (a terminal error, `RetryExhaustedError`, or `RetryAbortedError`). Count a batch as lost only after its final report.
+
+`shutdown()` calls `flush()` and then `join()`. `join()` stops the background retries and reports each undelivered batch to `on_error` once, as `RetryAbortedError`. The error has `last_error` (the last failure, or `None` for events that were never sent), `reason`, and `attempts`. After an HTTP failure the error is also an `APIError` with `status` and `status_text`. `shutdown()` takes at most one retry cycle plus a `5`s join margin. The SDK never exits the process or changes its exit code; use `on_error` to decide the exit code of your application.
+
+```python
+import sys
+
+import rudderstack.analytics as analytics
+
+failed = []
+analytics.write_key = 'YOUR_SOURCE_WRITE_KEY'
+analytics.dataPlaneUrl = 'https://YOUR_DATA_PLANE_URL'
+analytics.on_error = lambda error, batch: error.final and failed.append((error, batch))
+
+analytics.track('user-1', 'Order Completed')
+analytics.shutdown()
+sys.exit(1 if failed else 0)
+```
 
 ### Configuring `RetryConfig`
 
@@ -258,6 +283,7 @@ configuration is reachable before upgrading.
 | Deprecated module-level `analytics.host` attribute existed | Removed (`AttributeError` on get/set); configure `analytics.dataPlaneUrl` instead |
 | `max_retries=10` via `backoff`, single unretried attempt in `sync_mode=True` | Shared `RetryConfig` (`max_retries=3` default, clamped bounds, `Retry-After` floor, queued `429` cooldown, `Rsa-*` headers, `RetryExhaustedError`, and `RetryableLaterError` above `5s` in `sync_mode=True`) |
 | Installed `python-dotenv`, `deprecation`, `python-dateutil`, and `backoff` | Runtime `install_requires` reduced to `requests` and `idna` |
+| `flush()` waited for every queued batch and all its retries; `join()` dropped undelivered events without a report | `flush()` returns after at most one `45`s retry cycle and reports a still-retrying failure with `final=False`; `shutdown()`/`join()` stop background retries and report each undelivered batch once with `final=True`; `APIError` has `status_text` |
 
 See [**MIGRATION.md**](./MIGRATION.md) for detailed before/after code examples.
 

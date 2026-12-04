@@ -19,6 +19,7 @@ from rudderstack.analytics.retry import (
     RetryExhaustedError,
     RetryableLaterError,
     clamp_request_timeout,
+    http_status_text,
     parse_retry_after_header,
 )
 from rudderstack.analytics.version import VERSION
@@ -289,13 +290,22 @@ def _handle_response(
             return res
         res_headers = getattr(res, 'headers', None) or {}
         retry_after = parse_retry_after_header(res_headers)
+        status_text = _sanitize_text(
+            http_status_text(status_code, getattr(res, 'reason', None)), write_key
+        )
         code, message = _extract_error_payload(res, write_key, body_read_failed, log)
     finally:
         close = getattr(res, 'close', None)
         if callable(close):
             close()
 
-    raise APIError(status_code, code, message, retry_after=retry_after)
+    raise APIError(
+        status_code,
+        code,
+        message,
+        retry_after=retry_after,
+        status_text=status_text,
+    )
 
 
 def _drain_response_body(

@@ -11,6 +11,7 @@ This guide covers every breaking change in `rudder-sdk-python` `3.0.0` and shows
 5. **Shared HTTP retry contract**: Default `max_retries` changes from `10` to `3`, retry parameters are clamped via `RetryConfig`, `Retry-After` and write-key `429` cooldowns are enforced, `Rsa-*` retry headers are sent on retries, and `sync_mode=True` performs bounded retries and raises `RetryableLaterError` / `RetryExhaustedError`.
 6. **Delivery client model**: `Client` (queued by default) and `sync_mode=True` remain the supported Python delivery interfaces; no separate `SyncClient` class is added in `3.0`.
 7. **Runtime dependencies**: `python-dotenv`, `deprecation`, `python-dateutil`, and `backoff` are removed from `install_requires` (`requests` and `idna` remain).
+8. **Bounded `flush()` and failure details**: `flush()` returns after at most one `45`s retry cycle instead of waiting for every retry. A batch that is still retrying is reported to `on_error` with `final=False`; each undelivered batch gets exactly one report with `final=True`. `shutdown()` stops background retries and reports each undelivered batch. `APIError` has a new `status_text` field.
 
 ---
 
@@ -129,7 +130,7 @@ analytics.dataPlaneUrl = 'https://YOUR_DATA_PLANE_URL'
   - `2xx`: Success.
   - `400`, `401`, `403`, `404`, `413`, `415`, `422`, and non-`2xx`/`4xx`/`5xx` statuses: Terminal `APIError` (unchanged payloads are never retried; in queued mode, multi-event batches receiving `413` split recursively so only oversized single events are dropped and reported to `on_error`).
   - `429`, `408`, `421`, `425`, unclassified `4xx`, all `5xx`, timeouts, and connection errors: Retryable within `RetryConfig` budgets.
-- **`Retry-After` and queued `429` cooldown**: Non-negative integer delay-seconds `Retry-After` headers set a minimum retry delay floor on any retryable response. In queued mode, `429` responses without a valid `Retry-After` default to a `30.0`s floor (`rate_limit_fallback_delay`) and always record a `(host, write_key)` scope cooldown so subsequent queued batches wait without burning retry attempts or sending early; if an active cooldown exceeds `max_elapsed_retry_time`, pending batches fail to `on_error` as `RetryExhaustedError` immediately without sending or blocking `flush()`/`shutdown()`. If `join()` interrupts an active retry wait, the dropped batch is reported to `on_error` with `RetryAbortedError`.
+- **`Retry-After` and queued `429` cooldown**: Non-negative integer delay-seconds `Retry-After` headers set a minimum retry delay floor on any retryable response. In queued mode, `429` responses without a valid `Retry-After` default to a `30.0`s floor (`rate_limit_fallback_delay`) and always record a `(host, write_key)` scope cooldown so subsequent queued batches wait without burning retry attempts or sending early; if an active cooldown exceeds `max_elapsed_retry_time`, pending batches fail to `on_error` as `RetryExhaustedError` immediately without sending or blocking `flush()`/`shutdown()`. If `join()` or `shutdown()` stops a batch that is still retrying, the batch is reported to `on_error` with `RetryAbortedError` and its last failure (see [section 7](#7-handle-the-bounded-flush-and-shutdown-reports)).
 - **Retry headers**: Retry attempts (`attempt >= 1`) send `Rsa-Retry-Attempt`, `Rsa-Since-Last-Attempt`, `Rsa-Since-First-Attempt`, and `Rsa-Retry-Reason`.
 - **`sync_mode=True` retries and exceptions**:
   - `sync_mode=True` raises delivery exceptions directly to the caller on the calling thread without calling `on_error`. Handle `RetryableLaterError`, `RetryExhaustedError`, and `APIError` in a `try`/`except` block; `on_error` applies only to queued background delivery.
@@ -205,3 +206,92 @@ except APIError as err:
 - `backoff`
 
 Only `requests` and `idna` are installed as runtime dependencies of `rudder-sdk-python`. If your application imported any of the removed packages directly without listing them in its own `pyproject.toml` or `requirements.txt`, add them explicitly to your application's dependencies before upgrading.
+
+---
+
+## 7. Handle the Bounded `flush()` and `shutdown()` Reports
+
+In `2.x`, `flush()` called `queue.join()`. It waited until every queued batch was delivered or had used all its retries. With an unreachable data plane, `flush()` could block for many minutes. In `3.0`, `flush()` returns control in less than a minute. Delivery failures go to `on_error`, and the SDK never exits the process or changes its exit code.
+
+### `flush()`
+
+`flush()` (queued mode) returns at the first of these events:
+
+1. The queue is empty and every batch has a result (delivered, or failed and reported to `on_error`).
+2. A batch's retry cycle ends without a result. A retry cycle is the first `45`s of a batch's retries (or `max_elapsed_retry_time`, when that is shorter).
+3. `45`s pass after the `flush()` call.
+
+A batch that is still failing after its retry cycle keeps retrying in the background, inside the queued `max_elapsed_retry_time` budget (`300.0`s default). The `45`s cycle matches the Go, Java and .NET SDKs. It is not a configuration option.
+
+### Non-final and final `on_error` reports
+
+Every error that `on_error` receives has a `final` field:
+
+- **Non-final (`final=False`, `outcome='retrying'`)**: When a batch's retry cycle ends, or `flush()` returns, while the batch has at least one failed attempt and is still pending, `on_error` receives the latest failure of that batch. The error is the same object that the failed attempt raised (for example an `APIError` with `status` and `status_text`, or a `requests.Timeout`), with `final=False`, `outcome='retrying'`, `reason`, and `attempts` set. The SDK keeps the batch and retries it in the background. Each batch gets at most one non-final report. A batch without a failed attempt gets no report.
+- **Final (`final=True`)**: When the batch fails for good, `on_error` receives exactly one final report: a terminal error (`outcome='terminal'`), an exhausted budget (`RetryExhaustedError`, `outcome='retry_exhausted'`), or a stop by `join()`/`shutdown()` (`RetryAbortedError`, `outcome='aborted'`). A batch that is delivered after a non-final report gets no further report.
+
+Count a batch as lost only after its final report. Use non-final reports for alerts and logs.
+
+`flush()` returns at once when no consumer thread is running (`sync_mode=True`, `send=False`, or after `join()`/`shutdown()`). `sync_mode=True` does not change: each send stops after its `30.0`s budget.
+
+### `shutdown()` and `join()`
+
+`shutdown()` calls `flush()` and then `join()`. `join()` stops the consumer threads and stops their background retries. It then reports each undelivered batch to `on_error` exactly once, as a final report:
+
+- A batch that was retrying: `RetryAbortedError` with `outcome='aborted'`, `last_error` (the last failure), `reason`, `attempts`, and `retry_after`. When the last failure was an HTTP response, the error is an `HTTPRetryAbortedError`, which is also an `APIError` with `status`, `status_text`, `code`, and `message`.
+- A batch with a request still in flight after a short join margin (`5`s): the same `RetryAbortedError`. If that request completes later, the SDK does not call `on_error` again.
+- Events still in the queue that were never sent: `RetryAbortedError` with `last_error=None` and `attempts=0`, in batches of up to `upload_size` events.
+
+`shutdown()` therefore takes at most one retry cycle plus the join margin (about `50`s). In `2.x`, `join()` stopped the threads without reporting the events that were not delivered. An exception raised by `on_error` is logged; it does not change delivery or cause a second call.
+
+### `APIError.status_text`
+
+`APIError` and the errors that extend it (the HTTP form of `RetryExhaustedError`, `RetryableLaterError`, and `HTTPRetryAbortedError`) have a new `status_text` field: the HTTP status text, for example `'Service Unavailable'`. The SDK uses the server's reason phrase, or the standard text for the status code when the server sends none. The other fields keep their meaning: `message` is the server's message from the response body, and `reason` is the SDK retry reason, for example `'server-503'`. `str(error)` now includes the status text, for example `[rudderstack] unavailable: ingestion paused (503 Service Unavailable)`.
+
+### Before (2.x)
+
+```python
+import rudderstack.analytics as analytics
+
+analytics.write_key = 'YOUR_SOURCE_WRITE_KEY'
+analytics.dataPlaneUrl = 'https://YOUR_DATA_PLANE_URL'
+
+analytics.track('user-1', 'Order Completed')
+analytics.flush()  # could block for many minutes when delivery failed
+```
+
+### After (3.0)
+
+```python
+import sys
+
+import rudderstack.analytics as analytics
+from rudderstack.analytics import APIError, RetryAbortedError
+
+failed = []
+
+
+def on_error(error, batch):
+    if not error.final:
+        # The batch is still retrying in the background.
+        print(f'Retrying {len(batch)} events after: {error}')
+        return
+    failed.append(error)
+    if isinstance(error, APIError):
+        print(f'HTTP {error.status} {error.status_text}: {error.message} ({error.reason})')
+    elif isinstance(error, RetryAbortedError):
+        print(f'Dropped {len(batch)} events at shutdown; last failure: {error.last_error}')
+    else:
+        print(f'Delivery failed: {error}')
+
+
+analytics.write_key = 'YOUR_SOURCE_WRITE_KEY'
+analytics.dataPlaneUrl = 'https://YOUR_DATA_PLANE_URL'
+analytics.on_error = on_error
+
+analytics.track('user-1', 'Order Completed')
+analytics.shutdown()  # returns in less than a minute
+
+# The application, not the SDK, decides the exit code.
+sys.exit(1 if failed else 0)
+```

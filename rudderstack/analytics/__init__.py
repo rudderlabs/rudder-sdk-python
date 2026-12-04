@@ -82,17 +82,17 @@ def screen(*args, **kwargs):
 
 
 def flush():
-    """Tell the client to flush."""
+    """Wait for queued events to be sent, for at most one retry cycle (45s)."""
     _proxy('flush')
 
 
 def join():
-    """Block program until the client clears the queue"""
+    """Stop the consumer threads and report undelivered batches to on_error."""
     _proxy('join')
 
 
 def shutdown():
-    """Flush all messages and cleanly shutdown the client"""
+    """Flush for at most one retry cycle, then stop the client."""
     _proxy('shutdown')
 
 

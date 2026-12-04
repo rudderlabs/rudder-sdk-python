@@ -9,11 +9,17 @@ import time
 
 from rudderstack.analytics.utils import guess_timezone, clean
 from rudderstack.analytics.consumer import Consumer, MAX_MSG_SIZE
-from rudderstack.analytics.request import post, DatetimeSerializer
+from rudderstack.analytics.request import (
+    DatetimeSerializer,
+    _sanitize_text,
+    post,
+)
 from rudderstack.analytics.retry import (
     DEFAULT_MAX_RETRIES,
+    DEFAULT_RETRY_CYCLE_TIME,
     PROFILE_QUEUED,
     PROFILE_SYNC_NO_QUEUE,
+    RetryAbortedError,
     RetryConfig,
     SHARED_COOLDOWN_REGISTRY,
     execute_with_retry,
@@ -21,10 +27,14 @@ from rudderstack.analytics.retry import (
 from rudderstack.analytics.version import VERSION
 
 import queue
+from queue import Empty
 
 ID_TYPES = (numbers.Number, str)
 CHANNEL = 'server'
 BEFORE_ENQUEUE_ON_ERROR = ('send', 'drop')
+# How long join() and shutdown() wait for consumer threads after they stop.
+# A request still in flight after this margin is reported as dropped.
+DEFAULT_JOIN_TIMEOUT = 5.0
 
 
 class Client(object):
@@ -107,6 +117,13 @@ class Client(object):
         self.proxies = proxies
         self.before_enqueue = before_enqueue
         self.before_enqueue_on_error = before_enqueue_on_error
+        self.upload_size = upload_size
+        # flush() waits at most one retry cycle.
+        self._retry_cycle_time = DEFAULT_RETRY_CYCLE_TIME
+        self._join_timeout = DEFAULT_JOIN_TIMEOUT
+        # Number of batch retry cycles that ended without a result. flush()
+        # returns when this changes. Guarded by queue.all_tasks_done.
+        self._cycle_ends = 0
 
         if debug:
             self.log.setLevel(logging.DEBUG)
@@ -133,6 +150,8 @@ class Client(object):
                     timeout=timeout, proxies=proxies,
                     retry_config=self.retry_config,
                     cooldown_registry=self._cooldown_registry,
+                    retry_cycle_time=self._retry_cycle_time,
+                    on_cycle_end=self._on_cycle_end,
                 )
                 self.consumers.append(consumer)
 
@@ -494,31 +513,120 @@ class Client(object):
             **extra,
         )
 
+    def _on_cycle_end(self):
+        """Wake flush() when a batch's retry cycle ends without a result."""
+        with self.queue.all_tasks_done:
+            self._cycle_ends += 1
+            self.queue.all_tasks_done.notify_all()
+
     def flush(self):
-        """Forces a flush from the internal queue to the server"""
+        """Wait for queued events to be sent, for at most one retry cycle.
+
+        flush() returns when the queue is empty and every batch has a result,
+        when a batch's retry cycle (45s) ends without a result, or after 45s.
+        A batch that is still failing keeps retrying in the background inside
+        the queued elapsed retry budget. Its latest failure goes to `on_error`
+        with `final=False` and `outcome='retrying'`; its end result goes to
+        `on_error` once, with `final=True`, if the batch is not delivered.
+        """
         queue = self.queue
         size = queue.qsize()
-        queue.join()
-        # Note that this message may not be precise, because of threading.
-        self.log.debug('successfully flushed about %s items.', size)
+        consumers = list(self.consumers or [])
+        if not any(consumer.is_alive() for consumer in consumers):
+            # No consumer thread can empty the queue (sync_mode, send=False,
+            # or after join()), so do not wait.
+            return
+        deadline = time.monotonic() + self._retry_cycle_time
+        with queue.all_tasks_done:
+            cycle_ends = self._cycle_ends
+            while queue.unfinished_tasks and self._cycle_ends == cycle_ends:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                queue.all_tasks_done.wait(remaining)
+            pending = queue.unfinished_tasks
+        if pending:
+            # A batch that failed and is still retrying gets its non-final
+            # report now, if its retry cycle has not already sent it.
+            for consumer in consumers:
+                consumer.report_retrying(blocking=False)
+            self.log.warning(
+                'flush returned after one retry cycle; %s items are still '
+                'pending delivery in the background.', pending)
+        else:
+            # Note that this message may not be precise, because of threading.
+            self.log.debug('successfully flushed about %s items.', size)
 
     def join(self):
-        """Ends the consumer thread once the queue is empty.
-        Blocks execution until finished
+        """Stop the consumer threads and report undelivered batches.
+
+        Pending background retries stop. Each batch that was not delivered
+        goes to `on_error` with a RetryAbortedError that carries its last
+        failure. join() waits at most a few seconds for the threads.
         """
         # sync_mode has no consumers (None); shutdown() must not raise there.
         consumers = list(self.consumers or [])
+        if not consumers:
+            return
         for consumer in consumers:
             consumer.pause()
+        deadline = time.monotonic() + self._join_timeout
         for consumer in consumers:
             try:
-                consumer.join()
+                consumer.join(max(0.0, deadline - time.monotonic()))
             except RuntimeError:
                 # consumer thread has not started
                 pass
+        for consumer in consumers:
+            if consumer.is_alive():
+                # Still waiting for a response: report the batch as dropped.
+                consumer.abandon_inflight()
+        self._drop_queued_items()
+
+    def _drop_queued_items(self):
+        """Report the events left in the queue after the consumers stopped."""
+        items = self._drain_queue()
+        try:
+            size = max(1, int(self.upload_size))
+        except (TypeError, ValueError):
+            size = 1
+        try:
+            for start in range(0, len(items), size):
+                self._report_dropped(
+                    RetryAbortedError('client stopped before the batch was sent'),
+                    items[start:start + size],
+                )
+        finally:
+            for _ in items:
+                self.queue.task_done()
+
+    def _drain_queue(self):
+        items = []
+        while True:
+            try:
+                items.append(self.queue.get_nowait())
+            except Empty:
+                return items
+
+    def _report_dropped(self, error, batch):
+        error.final = True
+        self.log.error('error uploading: %s', error)
+        if not self.on_error:
+            return
+        # A raising callback must not stop join() or report the batch again.
+        try:
+            self.on_error(error, batch)
+        except Exception as callback_error:
+            self.log.error(
+                'error in on_error callback: %s',
+                _sanitize_text(str(callback_error), self.write_key))
 
     def shutdown(self):
-        """Flush all messages and cleanly shutdown the client"""
+        """Flush for at most one retry cycle, then stop the client.
+
+        Pending background retries stop and each undelivered batch goes to
+        `on_error`. The SDK never exits the process or sets an exit code.
+        """
         self.flush()
         self.join()
 
