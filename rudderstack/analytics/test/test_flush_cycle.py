@@ -1176,3 +1176,41 @@ def test_shutdown_with_zero_workers_reports_unsent_events_once():
     error, batch = reports[0]
     assert error.final and error.attempts == 0
     assert [event['messageId'] for event in batch] == ['unsent']
+
+
+def test_flush_hands_off_retained_failure_before_return_with_an_earlier_blocked_hook(monkeypatch, short_cycle):
+    entered, release = Event(), Event()
+    handed_off = []
+    received = []
+    submit = client_module._ErrorNotifier.submit
+
+    def record_submission(notifier, error, batch):
+        submit(notifier, error, batch)
+        handed_off.append((batch[0]['messageId'], error.final))
+
+    def callback(error, batch):
+        msg_id = batch[0]['messageId']
+        received.append((msg_id, error.final))
+        if msg_id == 'first':
+            entered.set()
+            assert release.wait(5)
+
+    def reject(*args, batch, **kwargs):
+        raise _api_error(401 if batch[0]['messageId'] == 'first' else 503)
+
+    monkeypatch.setattr(client_module._ErrorNotifier, 'submit', record_submission)
+    monkeypatch.setattr('rudderstack.analytics.consumer.post', reject)
+    short_cycle(0.1, join_timeout=0.1)
+    client = Client('wk', host='http://localhost', upload_size=1, on_error=callback,
+                    retry_config=RetryConfig(base_delay=2, jitter_ratio=0))
+    try:
+        client.track('u', 'terminal', message_id='first')
+        assert entered.wait(1)
+        client.track('u', 'retained', message_id='second')
+        client.flush()
+        assert handed_off == [('first', True), ('second', False)]
+        assert received == [('first', True)]
+    finally:
+        release.set()
+        client.join()
+    assert _wait_until(lambda: received == [('first', True), ('second', False), ('second', True)])
