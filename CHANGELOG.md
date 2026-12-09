@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file. 
 
+## [2.2.3](https://github.com/rudderlabs/rudder-sdk-python/compare/v2.2.2...v2.2.3) (2026-12-09)
+
+
+### Bug Fixes
+
+* **deps:** allow python-dateutil 3 and 4 ([#177](https://github.com/rudderlabs/rudder-sdk-python/issues/177)) ([12f28cd](https://github.com/rudderlabs/rudder-sdk-python/commit/12f28cdc75115c7d4e1a3b5db0543326c0d0e7ac))
+
+
+### Miscellaneous
+
+* enforce minimum unit test coverage ([#192](https://github.com/rudderlabs/rudder-sdk-python/issues/192)) ([b014564](https://github.com/rudderlabs/rudder-sdk-python/commit/b0145645da7cfb80286774c1ab2ca36145c342eb))
+
 ## [2.2.2](https://github.com/rudderlabs/rudder-sdk-python/compare/v2.2.1...v2.2.2) (2026-12-03)
 
 
