@@ -378,11 +378,11 @@ class TestClient(unittest.TestCase):
         self.assertFalse(self.failed)
 
     def test_user_defined_upload_size(self):
-        client = self.make_client(
-            on_error=self.fail, upload_size=10, upload_interval=0.01)
+        # Drive uploads explicitly without starting or stopping a worker.
+        with mock.patch('rudderstack.analytics.consumer.Consumer.start'):
+            client = self.make_client(
+                on_error=self.fail, upload_size=10, upload_interval=0.01)
         consumer = client.consumers[0]
-        consumer.pause()
-        consumer.join()
 
         batch_sizes = []
 
