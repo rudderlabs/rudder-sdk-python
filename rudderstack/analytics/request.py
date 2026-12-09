@@ -19,12 +19,14 @@ from rudderstack.analytics.retry import (
     RetryExhaustedError,
     RetryableLaterError,
     clamp_request_timeout,
+    http_status_text,
     parse_retry_after_header,
 )
 from rudderstack.analytics.version import VERSION
 from rudderstack.analytics.utils import remove_trailing_slash
 
 _deadline_local = threading.local()
+_MAX_DIAGNOSTIC_BYTES = 64 * 1024
 
 
 def _compute_active_step_timeout():
@@ -166,9 +168,13 @@ def post(
     retry_headers=None,
     deadline=None,
     clock_fn=time.monotonic,
+    _on_status=None,
     **kwargs,
 ):
-    """Post `kwargs` to the RudderStack batch API."""
+    """Post `kwargs` to the RudderStack batch API.
+
+    `_on_status` publishes the status and any HTTP error before the body is read.
+    """
     if not isinstance(host, str) or not host.strip():
         raise ValueError('host (data plane URL) must be a non-empty string')
     log = logging.getLogger('rudderstack')
@@ -220,6 +226,7 @@ def post(
         body_deadline=body_deadline,
         per_read_timeout=read_timeout,
         clock_fn=clock_fn,
+        on_status=_on_status,
     )
 
 
@@ -272,9 +279,21 @@ def _handle_response(
     body_deadline=None,
     per_read_timeout=None,
     clock_fn=time.monotonic,
+    on_status=None,
 ):
     try:
         status_code = res.status_code
+        accepted = 200 <= status_code < 300
+        if not accepted:
+            res_headers = getattr(res, 'headers', None) or {}
+            retry_after = parse_retry_after_header(res_headers)
+            status_text = _sanitize_text(
+                http_status_text(status_code, getattr(res, 'reason', None)), write_key
+            )
+        if on_status is not None:
+            error = None if accepted else APIError(
+                status_code, 'unknown', '', retry_after=retry_after, status_text=status_text)
+            on_status(status_code, error)
         body_read_failed = _drain_response_body(
             res,
             status_code,
@@ -284,18 +303,26 @@ def _handle_response(
             per_read_timeout=per_read_timeout,
             clock_fn=clock_fn,
         )
-        if 200 <= status_code < 300:
+        if accepted:
             log.debug('data uploaded successfully')
             return res
-        res_headers = getattr(res, 'headers', None) or {}
-        retry_after = parse_retry_after_header(res_headers)
         code, message = _extract_error_payload(res, write_key, body_read_failed, log)
     finally:
         close = getattr(res, 'close', None)
         if callable(close):
-            close()
+            try:
+                close()
+            except Exception as error:
+                log.debug('response close failed after status %s: %s',
+                          status_code, _sanitize_text(str(error), write_key))
 
-    raise APIError(status_code, code, message, retry_after=retry_after)
+    raise APIError(
+        status_code,
+        code,
+        message,
+        retry_after=retry_after,
+        status_text=status_text,
+    )
 
 
 def _drain_response_body(
@@ -320,7 +347,16 @@ def _drain_response_body(
     try:
         _check_unbuffered_deadline(raw, fp_raw, body_deadline, clock_fn)
         with _deadline_scope(body_deadline, per_read_timeout, clock_fn):
-            _ = res.content
+            if 200 <= status_code < 300:
+                _ = res.content
+            else:
+                prefix = bytearray()
+                for chunk in res.iter_content(chunk_size=8192):
+                    prefix.extend(chunk[:_MAX_DIAGNOSTIC_BYTES - len(prefix)])
+                    if len(prefix) == _MAX_DIAGNOSTIC_BYTES:
+                        break
+                # Leave an unread stream unconsumed so Response.close closes it.
+                res._content = bytes(prefix)
         return False
     except Exception as error:
         _discard_unread_stream(res, raw)
@@ -334,7 +370,9 @@ def _drain_response_body(
 
 def _drain_eager_body(res, status_code, write_key, log):
     try:
-        _ = res.content
+        content = res.content
+        if isinstance(res, Response) and not 200 <= status_code < 300:
+            res._content = content[:_MAX_DIAGNOSTIC_BYTES]
         return False
     except Exception as error:
         log.debug(
