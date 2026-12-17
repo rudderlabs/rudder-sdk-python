@@ -154,3 +154,15 @@ class TestHttpIntegration(unittest.TestCase):
         self.assertEqual(error.status, 400)
         self.assertEqual(error.code, 'rejected')
         self.assertEqual(batch, [message])
+
+    def test_shutdown_flushes_pending_event_and_stops_consumers(self):
+        client = self.make_client()
+        _, message = client.track('user', 'Completed')
+        self.run_bounded(client.shutdown)
+
+        self.assertEqual(client.queue.unfinished_tasks, 0)
+        for consumer in client.consumers:
+            self.assertFalse(consumer.is_alive())
+        self.on_error.assert_not_called()
+        self.assertEqual(self.read_batch(), [message])
+        self.assertTrue(self.received.empty())
