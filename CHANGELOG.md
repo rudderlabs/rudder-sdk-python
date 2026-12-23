@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file. 
 
+## [2.2.4](https://github.com/rudderlabs/rudder-sdk-python/compare/v2.2.3...v2.2.4) (2026-12-23)
+
+
+### Bug Fixes
+
+* **ci:** upgrade gh-action-pypi-publish to v1.14.3 ([#198](https://github.com/rudderlabs/rudder-sdk-python/issues/198)) ([bb728c3](https://github.com/rudderlabs/rudder-sdk-python/commit/bb728c3001fca783b136610ea3524d754f76e56f))
+
+
+### Miscellaneous
+
+* expand loopback http integration tests ([#194](https://github.com/rudderlabs/rudder-sdk-python/issues/194)) ([df286f4](https://github.com/rudderlabs/rudder-sdk-python/commit/df286f4bce921531c20afc3a031b204c529ab98e))
+* fail the sonarcloud check when the scan fails ([#197](https://github.com/rudderlabs/rudder-sdk-python/issues/197)) ([ccef663](https://github.com/rudderlabs/rudder-sdk-python/commit/ccef663e15812207e7653e6bd388c517b3194240))
+
 ## [2.2.3](https://github.com/rudderlabs/rudder-sdk-python/compare/v2.2.2...v2.2.3) (2026-12-09)
 
 
